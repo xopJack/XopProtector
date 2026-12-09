@@ -9,7 +9,7 @@ Commercial runtime contract for encrypted business SOs. Strategies are
 |----|------|------|------------------------------|--------------|
 | **L1m** | lib_mirror publish | Writable extract-equivalent under `code_cache/protector/lib_mirror/` | `.../lib_mirror/libX.so` | Hardlink/copy from `so_plain` (same inode as warm cache) |
 | **L1** | Extract plain | Packaged extract dir is writable; plaintext published there after archiving cipher to `so_cipher/` | `/data/app/.../lib/<abi>/libX.so` | Same path (plaintext) |
-| **L2e** | Extract inode + in-memory `.text` decrypt | Every keyed SO whose packaged extract file exists, after L1 misses. Not gated on packer `l2e`. `l2e=true` still means eager-skip disk RC4 and hide that SO from ClassLoader helper dirs. | Linker filename = packaged extract path | Ciphertext on disk; RC4 `.text` inside the linker `mmap` hook before it returns (before relocation and constructors). Kernel maps path is the stock `/data/app/.../lib/<abi>/libX.so`. If the recorded spans already cover `.text` and decrypt fails, that `mmap` is unmapped and returns `MAP_FAILED`. Missing linker `mmap` hook, or a failed file-backed execmod probe, refuses the load (FATAL). `call_constructors` is never hooked. No memfd fallback: `/memfd:libX.so (deleted)` breaks JNI that trusts the kernel path. |
+| **L2e** | Extract inode + in-memory `.text` decrypt | **Per-SO only:** packer `l2e=true` / path-sensitive (`needs_extract_inode`), or runtime fallback when `targetSdk≥29` blocks executable `so_plain`. Requires linker `mmap` hooks (`can_use_l2e_extract`). Normal keyed SOs use L1/L3 plaintext helpers instead — never force L2e for every keyed basename. | Linker filename = packaged extract path | Ciphertext on disk; RC4 `.text` inside the linker `mmap` hook before it returns (before relocation and constructors). Kernel maps path is the stock `/data/app/.../lib/<abi>/libX.so`. If the recorded spans already cover `.text` and decrypt fails, that `mmap` is unmapped and returns `MAP_FAILED`. Missing linker `mmap` hook for a required L2e SO refuses the load (FATAL, no silent L3). Non-L2e mmap of extract ciphertext is blocked. `call_constructors` is never hooked. No memfd fallback: `/memfd:libX.so (deleted)` breaks JNI that trusts the kernel path. |
 | **L2** | FD, no extract inode | Packaged extract file is absent. Plaintext from `so_plain` (or memfd copy) | Linker filename is the plaintext path. Userspace `dladdr`/maps/`readlink` spoof to extract when a path is known | `android_dlopen_ext` + `ANDROID_DLEXT_USE_LIBRARY_FD` → **memfd** when `memfd_create` works and the SO is ≤ 16 MiB; else `so_plain` fd. Maps spoof strips a leading `memfd:` so the keyed basename still matches. |
 | **L2b** | `dladdr` rewrite | After L2/L3 maps still show `so_plain` or `/memfd:` | Hooked `dladdr` returns extract/`lib_mirror` path for keyed SOs | Unchanged |
 | **L3** | so_plain path | Fallback when memfd / `android_dlopen_ext` fail | `.../code_cache/protector/so_plain/libX.so` | Same |
@@ -27,27 +27,26 @@ Hi-MC / Teigha / OSG). ClassLoader still searches `lib_mirror` / `so_plain`
 `DexPathList.nativeLibraryPathElements` (`findLibrary` ignores the
 `nativeLibraryDirectories` list). ART still calls linker
 `__loader_android_dlopen_ext` (apex `libnativeloader`); that export is
-Dobby-hooked. When the packaged extract file exists the rewrite is L2e
-(that inode, in-memory `.text` decrypt), including when `so_plain` is already
-warm. `so_plain` is the rewrite target only when that extract file is absent.
-The linker resolves `DT_NEEDED` with its own
-`open`/`openat` (often a relative name + extract `dirfd`); those imports
-are hooked (bytehook-single on linker GOT, Dobby if defined, GOT patch
-fallback). Keyed DT_NEEDED that still have a packaged extract file are pinned
-with L2e before the linker searches. Opens with no extract file materialize
-a `so_plain` closure instead of mapping leftover ciphertext. Packaged extract
-is the fallback directory only.
+Dobby-hooked. Load rewrite is **attribute-based**: L2e extract only when
+`prefer_l2e_extract_load` (packer `l2e` / exec-blocked); otherwise materialize
+and rewrite to `so_plain` / `lib_mirror` (plain-first). The linker resolves
+`DT_NEEDED` with its own `open`/`openat` (often a relative name + extract
+`dirfd`); those imports are hooked (bytehook-single on linker GOT, Dobby if
+defined, GOT patch fallback) with a three-state rewrite (**None** for L2e
+extract, **Redirect** to ready plaintext, **Block** when plaintext is not
+ready). Packaged extract is the fallback directory only for L2e / Class S.
 `so_plain` also gets extract **sidecars** (non-`.so` files and subdirs such as
 `.tx`, `osgPlugins-*`) as symlinks so Teigha/OSG `dirname()` of a mapped
 `so_plain` path still finds modules.
-Keyed loads use L1 when the extract dir is writable. Otherwise, if the packaged
-extract file exists, the load is L2e for every keyed basename (not only
-`l2e=true`): `use_library_fd` stays false. A warm `so_plain` mirror is kept
-for the next launch and is not the mapping. Missing hooks or a failed execmod
-probe fails the load closed. `LIBRARY_FD` / memfd remains only when the
-extract file is absent. If that fd cannot be opened and the app targets below
-API 29, the fallback path-load uses `so_plain`. On Android 10+ with
-`targetSdk` 29 or newer that path-load is refused.
+Keyed loads use L1 when the extract dir is writable. Otherwise **plain-first**
+normal keyed SOs load L3 `so_plain` / `lib_mirror` when plaintext is ready;
+L2e is reserved for packer `l2e` / path-sensitive and for exec-blocked
+devices that can use linker mmap decrypt. A warm `so_plain` mirror is kept
+for the next launch. Missing hooks for a required L2e SO, or a failed
+execmod probe, fails the load closed. `LIBRARY_FD` / memfd remains only when
+the extract file is absent. If that fd cannot be opened and the app targets
+below API 29, the fallback path-load uses `so_plain`. On Android 10+ with
+`targetSdk` 29 or newer that path-load is refused unless L2e applies.
 
 **Maps spoof (L2c):** libc `fopen`/`open`/`openat`/`__openat` of `/proc/self/maps`
 rewrite keyed `so_plain` / `lib_mirror` / `memfd` paths to the packaged extract

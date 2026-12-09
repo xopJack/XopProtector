@@ -81,8 +81,10 @@ public partial class HistoryPage
         b.Foreground = ThemeService.Brush(on ? "Accent" : "TextMuted");
         b.BorderBrush = ThemeService.Brush(on ? "AccentBorder" : "BorderSoft");
         b.BorderThickness = new Thickness(1);
-        b.Template = CreateChipTemplate();
+        b.Template = ChipTemplate;
     }
+
+    private static readonly ControlTemplate ChipTemplate = CreateChipTemplate();
 
     private static ControlTemplate CreateChipTemplate()
     {

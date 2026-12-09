@@ -6,8 +6,7 @@
 Android APK 加固 monorepo：构建期打包引擎（JVM CLI + Windows 桌面端）与设备端原生壳
 （`libprotector.so`），提供 DEX 加密、双 VMP、SO 保护与 RASP。
 
-> **免责声明：** 加固只能提高逆向成本，**不能**保证应用不可破解。请仅用于保护您有权分发的软件，
-> 禁止用于隐藏恶意软件。
+> **免责声明：** 请仅用于保护您有权分发的软件，禁止用于隐藏恶意软件。
 
 **安全联系邮箱：** `xopJack@163.com` — 详见 [SECURITY.md](SECURITY.md)。  
 快速解决问题可加V:<span style="color:#000000">wnchjy168</span>

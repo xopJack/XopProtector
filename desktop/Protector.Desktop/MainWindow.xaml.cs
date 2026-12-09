@@ -15,13 +15,16 @@ public partial class MainWindow : Window
     private readonly HistoryPage _history = new();
     private readonly ReportsPage _reports = new();
     private readonly SettingsPage _settings = new();
+    private readonly ContactPage _contact = new();
     private string _nav = "harden";
 
     public MainWindow()
     {
         InitializeComponent();
         ApplyInitialWindowSize();
-        PageHost.Content = _harden;
+        MountPages();
+        ShowPage(_nav);
+        SetNavStyles();
         SidebarEngineVer.Text = ResolveAppVersion();
         Loaded += (_, _) =>
         {
@@ -40,6 +43,28 @@ public partial class MainWindow : Window
                 _harden.ShowEngineError(ex.Message);
             }
         };
+    }
+
+    /// <summary>
+    /// Keep all pages in the visual tree and toggle Visibility.
+    /// Swapping ContentControl.Content tears down / rebuilds large trees every click.
+    /// </summary>
+    private void MountPages()
+    {
+        foreach (UIElement page in new UIElement[] { _harden, _history, _reports, _settings, _contact })
+        {
+            page.Visibility = Visibility.Collapsed;
+            PageHost.Children.Add(page);
+        }
+    }
+
+    private void ShowPage(string tag)
+    {
+        _harden.Visibility = tag == "harden" ? Visibility.Visible : Visibility.Collapsed;
+        _history.Visibility = tag == "history" ? Visibility.Visible : Visibility.Collapsed;
+        _reports.Visibility = tag == "reports" ? Visibility.Visible : Visibility.Collapsed;
+        _settings.Visibility = tag == "settings" ? Visibility.Visible : Visibility.Collapsed;
+        _contact.Visibility = tag == "contact" ? Visibility.Visible : Visibility.Collapsed;
     }
 
     /// <summary>
@@ -91,19 +116,11 @@ public partial class MainWindow : Window
     {
         if (sender is not Button btn || btn.Tag is not string tag)
             return;
+        if (tag == _nav)
+            return;
         _nav = tag;
         SetNavStyles();
-        PageHost.Content = tag switch
-        {
-            "history" => _history,
-            "reports" => _reports,
-            "settings" => _settings,
-            _ => _harden
-        };
-        if (tag == "history")
-            _history.Reload();
-        if (tag == "reports")
-            _reports.Reload();
+        ShowPage(tag);
     }
 
     /// <summary>Open hotfix portal in the default browser (does not switch in-app page).</summary>
@@ -133,13 +150,26 @@ public partial class MainWindow : Window
         ApplyNav(NavHistory, _nav == "history");
         ApplyNav(NavReports, _nav == "reports");
         ApplyNav(NavSettings, _nav == "settings");
+        ApplyNav(NavContact, _nav == "contact");
         // Hotfix opens an external URL — never mark as the active in-app page.
         ApplyNav(NavHotfix, active: false);
     }
 
+    /// <summary>
+    /// Toggle colors only — avoid swapping ControlTemplate Style on every click.
+    /// </summary>
     private static void ApplyNav(Button btn, bool active)
     {
-        btn.Style = (Style)Application.Current.FindResource(active ? "NavButtonActive" : "NavButton");
+        if (active)
+        {
+            btn.SetResourceReference(BackgroundProperty, "Accent");
+            btn.Foreground = Brushes.White;
+        }
+        else
+        {
+            btn.Background = Brushes.Transparent;
+            btn.SetResourceReference(ForegroundProperty, "TextDim");
+        }
     }
 
     private void Minimize_Click(object sender, RoutedEventArgs e) => WindowState = WindowState.Minimized;

@@ -77,7 +77,7 @@
             </Border>
 
             <StackPanel Margin="8,14,8,10">
-              <Button x:Name="NavHarden" Style="{StaticResource NavButtonActive}" Click="Nav_Click" Tag="harden">
+              <Button x:Name="NavHarden" Style="{StaticResource NavButton}" Click="Nav_Click" Tag="harden">
                 <StackPanel Orientation="Horizontal">
                   <TextBlock Text="🛡" FontSize="13" Margin="0,0,10,0" VerticalAlignment="Center"/>
                   <StackPanel>
@@ -124,11 +124,20 @@
                   </StackPanel>
                 </StackPanel>
               </Button>
+              <Button x:Name="NavContact" Style="{StaticResource NavButton}" Click="Nav_Click" Tag="contact">
+                <StackPanel Orientation="Horizontal">
+                  <TextBlock Text="💬" FontSize="13" Margin="0,0,10,0" VerticalAlignment="Center"/>
+                  <StackPanel>
+                    <TextBlock Text="{x:Static res:Strings.Nav_Contact}" FontSize="12"/>
+                    <TextBlock Text="{x:Static res:Strings.Nav_ContactSub}" FontSize="10" FontFamily="Consolas" Opacity="0.65"/>
+                  </StackPanel>
+                </StackPanel>
+              </Button>
             </StackPanel>
           </DockPanel>
         </Border>
 
-        <ContentControl x:Name="PageHost" Grid.Column="1"/>
+        <Grid x:Name="PageHost" Grid.Column="1"/>
       </Grid>
     </DockPanel>
   </Border>

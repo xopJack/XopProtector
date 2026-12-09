@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.8.8
+
+- **x86 DefineClass hook:** skip Dobby `DefineClass` on all API levels for
+  i386/x86_64 (was only API≤29). Android 11+ emulators no longer abort in
+  ART `GetIndexForClassDef`; fall back to `LoadClass` as before.
+- Desktop / installer / packer jar / native version **0.8.8**.
+
+## 0.8.7
+
+- **SO load P0 (per-SO, plain-first):** L2e extract+mmap RC4 only for packer
+  `l2e` / path-sensitive or `targetSdk≥29` exec-blocked; normal keyed SOs use
+  L1/L3 `so_plain`/`lib_mirror`. Split `prefer_plaintext_strategy` vs
+  `plaintext_ready_for_load`; `prefer_l2e_extract_load` requires mmap hooks.
+  open/openat rewrite is None|Redirect|Block; non-L2e mmap of extract
+  ciphertext is refused. No global early pin.
+- Desktop / installer / packer jar / native version **0.8.7**.
+
 ## 0.8.6
 
 - **Default: encrypt Manifest Application (+ LAUNCHER)** — `--startup-plain`

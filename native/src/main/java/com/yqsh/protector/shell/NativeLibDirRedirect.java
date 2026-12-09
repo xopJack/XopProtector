@@ -86,6 +86,14 @@ final class NativeLibDirRedirect {
      */
     static File apply(ApplicationInfo ai, File protectorDir) {
         if (ai == null || protectorDir == null) return null;
+        // targetSdk>=29: code_cache so_plain is not executable. Helper-first
+        // ClassLoader would load non-exec plaintext (HeYuan SIGSEGV 0x1e0).
+        // Keep packaged extract; native L2e mmap decrypts .text.
+        if (ai.targetSdkVersion >= 29) {
+            Log.i(TAG, "skip helper ClassLoader patch (targetSdk="
+                    + ai.targetSdkVersion + " exec-blocked; L2e extract)");
+            return null;
+        }
         File plain = resolveLibDir(protectorDir);
         if (plain == null) {
             return null;

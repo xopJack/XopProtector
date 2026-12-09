@@ -6,8 +6,7 @@
 Monorepo for an Android APK protector: build-time packer (JVM + Windows desktop) and
 on-device native shell (`libprotector.so`) with DEX encryption, dual VMP, SO protect, and RASP.
 
-> **Disclaimer:** Protection raises the cost of reverse engineering; it does **not** make
-> an app unbreakable. Use only to protect software you are authorized to distribute.
+> **Disclaimer:** Use only to protect software you are authorized to distribute.
 > Do not use this project to conceal malware.
 
 **Security contact:** `xopJack@163.com` — see [SECURITY.md](SECURITY.md).  

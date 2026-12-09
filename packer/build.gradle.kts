@@ -9,7 +9,7 @@ java {
 
 tasks.jar {
     archiveBaseName.set("protector-packer")
-    archiveVersion.set("0.8.6")
+    archiveVersion.set("0.8.8")
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
     manifest {
         attributes["Main-Class"] = "com.yqsh.protector.packer.PackerMain"

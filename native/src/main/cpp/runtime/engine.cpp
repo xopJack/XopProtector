@@ -1064,7 +1064,7 @@ jstring read_application_name(JNIEnv* env, jclass) {
 }
 
 jstring native_version(JNIEnv* env, jclass) {
-    return env->NewStringUTF("protector-native/0.8.4");
+    return env->NewStringUTF("protector-native/0.8.8");
 }
 
 jboolean environment_degraded(JNIEnv*, jclass) {

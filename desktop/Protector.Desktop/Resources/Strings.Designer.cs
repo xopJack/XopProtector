@@ -37,6 +37,12 @@ public static class Strings
     public static string Msg_OpenUrlFailed => G(nameof(Msg_OpenUrlFailed));
     public static string Nav_Settings => G(nameof(Nav_Settings));
     public static string Nav_SettingsSub => G(nameof(Nav_SettingsSub));
+    public static string Nav_Contact => G(nameof(Nav_Contact));
+    public static string Nav_ContactSub => G(nameof(Nav_ContactSub));
+    public static string Contact_Title => G(nameof(Contact_Title));
+    public static string Contact_Sub => G(nameof(Contact_Sub));
+    public static string Contact_Website => G(nameof(Contact_Website));
+    public static string Contact_WeChat => G(nameof(Contact_WeChat));
     public static string Harden_Cancel => G(nameof(Harden_Cancel));
     public static string Harden_SelectAppFirst => G(nameof(Harden_SelectAppFirst));
     public static string Harden_OpenFolder => G(nameof(Harden_OpenFolder));

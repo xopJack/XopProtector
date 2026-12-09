@@ -130,6 +130,11 @@ static bool linker_open_hooks_ok() {
     return g_linker_open_hooks_ok.load(std::memory_order_acquire);
 }
 
+/** Nested keyed open rewrite / materialize guard. */
+static thread_local int g_in_keyed_open_rewrite = 0;
+/** >0 while inside hooked linker open/openat — do not dlsym/materialize. */
+static thread_local int g_in_linker_openat_hook = 0;
+
 static bool needs_extract_inode(const std::string& base);
 static bool defer_eager_disk(const std::string& base);
 static void hide_extract_inode_helpers();
@@ -878,6 +883,11 @@ static void decrypt_already_loaded();
 PROTECTOR_ENCRYPT static bool decrypt_text_on_disk(const std::string& path, const std::string& base);
 static SoKey* find_key_unlocked(const std::string& base);
 static void ensure_plain_closure_for(const std::string& base);
+static std::string plaintext_path_for_keyed(const std::string& base);
+static int try_execblocked_memfd_open(const char* pathname, int flags);
+static bool is_proc_maps_path(const char* pathname);
+static int build_spoofed_maps_fd();
+static bool apply_keyed_open_rewrite(const char* pathname, const char** use_path);
 
 static bool read_file(const std::string& path, std::vector<uint8_t>& out) {
     std::ifstream ifs(path, std::ios::binary);
@@ -1904,11 +1914,21 @@ static int scrub_forbidden_from_so_plain(const std::string& out_dir);
 
 /**
  * L1/L2e/L3 keyed open plan (docs/so-load-contract.md).
- * Packaged extract present: map that inode and RC4 .text in RAM (L2e).
- * memfd is not used for that case — kernel maps would show /memfd:soname
- * (deleted) and JNI_OnLoad that trusts the path faults. L3 (so_plain path,
- * or LIBRARY_FD only when the extract file itself is absent) is the fallback.
+ * Per-SO: packer l2e / exec-blocked → L2e extract decrypt when hooks ready;
+ * normal keyed → L1/L3 plaintext helpers. memfd is not used when extract
+ * exists (maps /memfd:soname breaks path-sensitive JNI). L2 LIBRARY_FD only
+ * when the extract file itself is absent.
  */
+/** Load-source tag for diagnostics (per-SO strategy, not per-app). */
+enum class SoLoadLayer {
+    Unknown = 0,
+    L1ExtractPlain,
+    L2eExtractDecrypt,
+    L3HelperPlain,
+    L2Fd,
+    Blocked,
+};
+
 struct KeyedOpenPlan {
     std::string base;
     std::string linker_name;
@@ -1917,6 +1937,20 @@ struct KeyedOpenPlan {
     bool use_library_fd = false;
     /** Map packaged extract ciphertext; decrypt .text in RAM before constructors. */
     bool in_memory_decrypt = false;
+    SoLoadLayer layer = SoLoadLayer::Unknown;
+};
+
+/** open/openat rewrite for keyed SO paths (None | Redirect | Block). */
+enum class OpenRewriteAction {
+    None = 0,
+    Redirect,
+    Block,
+};
+
+struct OpenRewriteResult {
+    OpenRewriteAction action = OpenRewriteAction::None;
+    std::string path;
+    int error = 0;
 };
 
 static int g_extract_writable = -1; // -1 unknown, 0 no, 1 yes
@@ -1937,12 +1971,13 @@ static constexpr off_t kMemfdMaxBytes = 16 * 1024 * 1024;
  * Copy {@code path} into an anonymous memfd. Returns -1 if unsupported, too
  * large, or copy failed — caller then opens so_plain as the L2 fd.
  */
-static int create_memfd_from_path(const std::string& path, const char* name) {
+static int create_memfd_from_path(const std::string& path, const char* name,
+                                  off_t max_bytes = kMemfdMaxBytes) {
 #if defined(__ANDROID__) && defined(__NR_memfd_create)
     int src = open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (src < 0) return -1;
     struct stat st {};
-    if (fstat(src, &st) != 0 || st.st_size <= 0 || st.st_size > kMemfdMaxBytes) {
+    if (fstat(src, &st) != 0 || st.st_size <= 0 || st.st_size > max_bytes) {
         close(src);
         return -1;
     }
@@ -2078,6 +2113,44 @@ static void refresh_lib_mirror(const std::string& cache_root,
 static void refresh_lib_mirror_from_runtime();
 static bool plant_hardlink_or_copy(const std::string& src, const std::string& dst);
 static bool writable_app_exec_blocked();
+/**
+ * Per-SO strategy (not per-app): prefer plaintext helper load for normal keyed
+ * SOs. Packer path-sensitive (l2e) and high-targetSdk exec blocks stay off this.
+ */
+static bool prefer_plaintext_strategy(const std::string& base) {
+    if (base.empty()) return false;
+    if (needs_extract_inode(base)) return false;
+    if (writable_app_exec_blocked()) return false;
+    return true;
+}
+/** Linker mmap decrypt capability required for any L2e extract load. */
+static bool can_use_l2e_extract(const std::string& /*base*/) {
+    if (!extract_inode_hooks_ok()) return false;
+    if (!g_linker_mmap_hooked.load(std::memory_order_acquire)) return false;
+    return true;
+}
+/**
+ * Whether this SO should map packaged extract and decrypt in the mmap hook.
+ * packer l2e=true, or runtime fallback when so_plain cannot be executed.
+ * Requires mmap hooks; never silently degrade path-sensitive to L3.
+ */
+static bool prefer_l2e_extract_load(const std::string& base) {
+    if (base.empty()) return false;
+    if (needs_extract_inode(base)) return can_use_l2e_extract(base);
+    if (writable_app_exec_blocked()) return can_use_l2e_extract(base);
+    return false;
+}
+/** Plain helper/extract file is present and verified plaintext for {@code base}. */
+static bool plaintext_ready_for_load(const std::string& base, const std::string& path) {
+    if (base.empty() || path.empty() || !file_exists_path(path)) return false;
+    if (extract_holds_plaintext(base, path)) return true;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        if (is_decrypted_unlocked(base)) return true;
+    }
+    if (diag_is_plaintext(base)) return true;
+    return verify_text_against_diag(path, base, /*check_hash=*/true);
+}
 static bool symlink_plain_dep(const std::string& src, const std::string& dst);
 static int plant_extract_sidecars(const std::string& dest, const std::string& nld);
 static void publish_keyed_extract_mirrors(const std::string& cache_root,
@@ -2523,6 +2596,24 @@ static bool on_linker_file_mmap(const std::string& fpath, void* map, size_t leng
             return true;
         }
     }
+    // Plain-first / non-L2e: do not RC4 packaged extract in this hook (that
+    // first-frame mprotect is the Hi-MC SIGBUS). Loads must already be on
+    // so_plain. Exec-blocked without L2e capability must not map ciphertext.
+    if (!is_plaintext_helper_path(fpath.c_str())
+            && !extract_holds_plaintext(base, fpath)
+            && !prefer_l2e_extract_load(base)) {
+        if (writable_app_exec_blocked()) {
+            xop_so_log(ANDROID_LOG_ERROR,
+                       "[XOP-SO] FATAL name=%s refuse extract mmap (exec-blocked, "
+                       "L2e hooks not ready) path=%s",
+                       base.c_str(), fpath.c_str());
+            return false;
+        }
+        xop_so_log(ANDROID_LOG_INFO,
+                   "[XOP-SO] name=%s skip mmap in-memory RC4 (plain-first) path=%s",
+                   base.c_str(), fpath.c_str());
+        return true;
+    }
     std::vector<LinkerFileSpan> spans;
     {
         std::lock_guard<std::mutex> lock(g_linker_span_mu);
@@ -2616,13 +2707,365 @@ static void* resolve_linker_symbol_any(const char* elf_path, uintptr_t load_bias
     return nullptr;
 }
 
+/**
+ * AOSP linker __dl_mmap / __dl___openat are often a 6-insn SVC stub
+ * (mov x8, #NR; svc #0; …). Dobby's trampoline on that pattern corrupts the
+ * syscall: hook rc=0 but later ClassLoader maps SEGV at 0x1e0 (HeYuan on
+ * SPRING2). Skip Dobby on these stubs; openat uses a hand-written branch +
+ * raw syscall fallback instead.
+ */
+static bool linker_mmap_is_svc_stub(void* addr) {
+#if defined(__aarch64__)
+    if (addr == nullptr) return false;
+    auto* p = reinterpret_cast<const uint32_t*>(addr);
+    // MOV (wide immediate) into X8: d280xxxx / d29xxxxx (opc/hw vary)
+    const uint32_t mov = p[0];
+    const bool mov_x8 = (mov & 0xFF80001Fu) == 0xD2800008u;
+    const bool svc0 = p[1] == 0xD4000001u;
+    return mov_x8 && svc0;
+#else
+    (void)addr;
+    return false;
+#endif
+}
+
+#if defined(__aarch64__) && defined(__ANDROID__)
+/**
+ * Intact __dl___openat SVC stub (DJI integrity). Used when call-site hook is
+ * chosen instead of rewriting the stub bytes.
+ */
+using LinkerOpenatSvcFn = int (*)(int, const char*, int, int);
+static LinkerOpenatSvcFn g_orig_openat_svc_stub = nullptr;
+
+/** openat(dirfd, path, flags, mode) — hooked via stub rewrite or BL retarget. */
+static int hooked_linker_openat_svc(int dirfd, const char* pathname, int flags,
+                                    int mode) {
+    static thread_local int depth = 0;
+    auto call_orig = [&](int d, const char* p, int f, int m) -> int {
+        if (g_orig_openat_svc_stub != nullptr) {
+            return g_orig_openat_svc_stub(d, p, f, m);
+        }
+        return static_cast<int>(syscall(__NR_openat, d, p, f, m));
+    };
+    if (depth > 0) return call_orig(dirfd, pathname, flags, mode);
+    ++depth;
+    ++g_in_linker_openat_hook;
+    if (pathname != nullptr && is_proc_maps_path(pathname)
+            && (flags & O_ACCMODE) == O_RDONLY) {
+        int fd = build_spoofed_maps_fd();
+        if (fd >= 0) {
+            --g_in_linker_openat_hook;
+            --depth;
+            return fd;
+        }
+    }
+    {
+        int mfd = try_execblocked_memfd_open(pathname, flags);
+        if (mfd >= 0) {
+            --g_in_linker_openat_hook;
+            --depth;
+            return mfd;
+        }
+    }
+    // Critical on SVC-stub mmap devices: redirect packaged ciphertext → so_plain.
+    const char* use = pathname;
+    if (!apply_keyed_open_rewrite(pathname, &use)) {
+        --g_in_linker_openat_hook;
+        --depth;
+        return -1;
+    }
+    int fd = call_orig(dirfd, use, flags, mode);
+    --g_in_linker_openat_hook;
+    --depth;
+    return fd;
+}
+
+/**
+ * DJI CSDK / competition packs SIGSEGV once __dl___openat stub bytes are
+ * rewritten (integrity). Detect via native lib tree or package path.
+ */
+static bool prefer_openat_callsite_hook() {
+    char prop[92];
+    prop[0] = '\0';
+    __system_property_get("xop.skip_openat_svc", prop);
+    if (prop[0] == '1') return true;
+    const char* env = getenv("XOP_SKIP_OPENAT_SVC");
+    if (env != nullptr && env[0] == '1') return true;
+    // Force stub rewrite (HeYuan-style) even on DJI trees.
+    prop[0] = '\0';
+    __system_property_get("xop.force_openat_svc", prop);
+    if (prop[0] == '1') return false;
+
+    std::string nld;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        nld = g_native_lib_dir;
+    }
+    // Narrow: HeYuan also ships some DJI helper SOs — do NOT key off those.
+    if (!nld.empty()) {
+        if (file_exists_path(nld + "/libdjisdk_jni.so")) return true;
+        if (nld.find("competition.v5") != std::string::npos
+                || nld.find("torhang.flight") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+/**
+ * Patch a 24-byte SVC stub with a 16-byte absolute branch (LDR X16 / BR X16).
+ * HeYuan path. Miss uses syscall when no intact stub pointer is kept.
+ */
+static bool patch_linker_svc_stub(void* stub, void* replace) {
+    if (stub == nullptr || replace == nullptr) return false;
+    if (!linker_mmap_is_svc_stub(stub)) return false;
+    const int ps = getpagesize();
+    if (ps <= 0) return false;
+    uintptr_t page = reinterpret_cast<uintptr_t>(stub)
+            & ~static_cast<uintptr_t>(ps - 1);
+    if (mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+                 PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+        return false;
+    }
+    auto* p = reinterpret_cast<uint32_t*>(stub);
+    // LDR X16, #8 ; BR X16 ; .quad replace
+    p[0] = 0x58000050u;
+    p[1] = 0xD61F0200u;
+    const uint64_t target = reinterpret_cast<uint64_t>(replace);
+    memcpy(p + 2, &target, sizeof(target));
+    __builtin___clear_cache(reinterpret_cast<char*>(stub),
+                            reinterpret_cast<char*>(stub) + 16);
+    mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+             PROT_READ | PROT_EXEC);
+    return true;
+}
+
+/**
+ * Leave __dl___openat stub bytes intact (DJI checks them). Place an absolute
+ * veneer near the linker and retarget direct BL call sites to that veneer.
+ *
+ * Important: on some devices (e.g. vivo MIX) linker RX is split into several
+ * r-xp VMAs. The stub and its BL call sites often live in *different*
+ * segments — scanning only the stub's mapping yields seen_hit=0.
+ */
+static bool patch_linker_openat_callsites(void* stub, void* replace) {
+    if (stub == nullptr || replace == nullptr) return false;
+    if (!linker_mmap_is_svc_stub(stub)) return false;
+    const int ps = getpagesize();
+    if (ps <= 0) return false;
+
+    const uintptr_t stub_u = reinterpret_cast<uintptr_t>(stub);
+
+    struct RxSeg {
+        uintptr_t start;
+        uintptr_t end;
+    };
+    std::vector<RxSeg> segs;
+    segs.reserve(8);
+
+    FILE* maps = fopen("/proc/self/maps", "r");
+    if (maps == nullptr) {
+        PLOGE("business so: openat call-site: fopen maps failed");
+        return false;
+    }
+    char line[512];
+    while (fgets(line, sizeof(line), maps) != nullptr) {
+        // Real linker binary only — skip [anon:linker_alloc].
+        if (strstr(line, "/linker") == nullptr && strstr(line, "/linker64") == nullptr) {
+            continue;
+        }
+        // r-xp / rwxp / --xp (XOM).
+        const bool exec = strstr(line, "x") != nullptr
+                && (strstr(line, "r-xp") != nullptr || strstr(line, "rwxp") != nullptr
+                    || strstr(line, "--xp") != nullptr || strstr(line, "-wxp") != nullptr);
+        if (!exec) continue;
+        uintptr_t start = 0;
+        uintptr_t end = 0;
+        if (sscanf(line, "%lx-%lx", &start, &end) != 2 || end <= start) continue;
+        segs.push_back(RxSeg{start, end});
+    }
+    fclose(maps);
+    if (segs.empty()) {
+        PLOGE("business so: openat call-site: no linker RX maps");
+        return false;
+    }
+
+    auto seg_contains = [&](uintptr_t addr, size_t n) -> const RxSeg* {
+        for (const auto& s : segs) {
+            if (addr >= s.start && addr + n <= s.end) return &s;
+        }
+        return nullptr;
+    };
+    if (seg_contains(stub_u, 16) == nullptr) {
+        PLOGE("business so: openat call-site: stub not in linker RX maps stub=%p",
+              stub);
+        return false;
+    }
+
+    constexpr uint32_t kNop = 0xD503201Fu;
+    void* veneer = nullptr;
+    auto try_cave = [&](uintptr_t cave) -> bool {
+        if (seg_contains(cave, 16) == nullptr) return false;
+        if (cave <= stub_u && stub_u < cave + 16) return false;
+        uintptr_t page = cave & ~static_cast<uintptr_t>(ps - 1);
+        if (mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+                     PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            return false;
+        }
+        veneer = reinterpret_cast<void*>(cave);
+        return true;
+    };
+
+    // Scan every readable RX segment for NOP / zero caves. (--xp pages are
+    // handled via stub-relative cave fallbacks below — avoid RWX-mapping the
+    // whole linker text.)
+    for (const auto& s : segs) {
+        if (veneer != nullptr) break;
+        auto* rx = reinterpret_cast<uint32_t*>(s.start);
+        const size_t rx_words = (s.end - s.start) / 4;
+        for (size_t i = 0; i + 4 <= rx_words && veneer == nullptr; i++) {
+            const bool nop4 = rx[i] == kNop && rx[i + 1] == kNop && rx[i + 2] == kNop
+                    && rx[i + 3] == kNop;
+            const bool zero4 = rx[i] == 0 && rx[i + 1] == 0 && rx[i + 2] == 0
+                    && rx[i + 3] == 0;
+            if (!nop4 && !zero4) continue;
+            try_cave(s.start + i * 4);
+        }
+    }
+    // Known relative caves on AOSP/vivo linker64 (stub @ +0xd78c0):
+    //   zero@0xc09f0 → delta 0x16ed0; end padding @0xe48a0 → +0xcfe0.
+    if (veneer == nullptr) try_cave(stub_u - 0x16ed0u);
+    if (veneer == nullptr) try_cave(stub_u - 0x16ec0u);
+    if (veneer == nullptr) try_cave(stub_u + 0xcfe0u);
+    if (veneer == nullptr) {
+        PLOGE("business so: openat call-site: no cave in linker RX segs=%zu stub=%p",
+              segs.size(), stub);
+        return false;
+    }
+    auto* v = reinterpret_cast<uint32_t*>(veneer);
+    v[0] = 0x58000050u; // LDR X16, #8
+    v[1] = 0xD61F0200u; // BR X16
+    const uint64_t target = reinterpret_cast<uint64_t>(replace);
+    memcpy(v + 2, &target, sizeof(target));
+    __builtin___clear_cache(reinterpret_cast<char*>(veneer),
+                            reinterpret_cast<char*>(veneer) + 16);
+    {
+        uintptr_t page = reinterpret_cast<uintptr_t>(veneer)
+                & ~static_cast<uintptr_t>(ps - 1);
+        mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+                 PROT_READ | PROT_EXEC);
+    }
+
+    const uintptr_t veneer_u = reinterpret_cast<uintptr_t>(veneer);
+
+    auto retarget_bl_at = [&](uintptr_t pc) -> bool {
+        if (seg_contains(pc, 4) == nullptr) return false;
+        uintptr_t page = pc & ~static_cast<uintptr_t>(ps - 1);
+        if (mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+                     PROT_READ | PROT_WRITE | PROT_EXEC) != 0) {
+            return false;
+        }
+        auto* ip = reinterpret_cast<uint32_t*>(pc);
+        const uint32_t insn = *ip;
+        const bool is_bl = (insn & 0xFC000000u) == 0x94000000u;
+        const bool is_b = (insn & 0xFC000000u) == 0x14000000u;
+        if (!is_bl && !is_b) {
+            mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+                     PROT_READ | PROT_EXEC);
+            return false;
+        }
+        const int32_t imm26 = static_cast<int32_t>(insn << 6) >> 6;
+        const uintptr_t dest =
+                pc + static_cast<uintptr_t>(static_cast<int64_t>(imm26) * 4);
+        if (dest != stub_u) {
+            mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+                     PROT_READ | PROT_EXEC);
+            return false;
+        }
+        const int64_t delta = static_cast<int64_t>(veneer_u - pc);
+        if ((delta & 3) != 0) {
+            mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+                     PROT_READ | PROT_EXEC);
+            return false;
+        }
+        const int64_t imm = delta / 4;
+        if (imm < -(1 << 25) || imm >= (1 << 25)) {
+            mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+                     PROT_READ | PROT_EXEC);
+            return false;
+        }
+        const uint32_t op = is_bl ? 0x94000000u : 0x14000000u;
+        *ip = op | (static_cast<uint32_t>(imm) & 0x03FFFFFFu);
+        __builtin___clear_cache(reinterpret_cast<char*>(ip),
+                                reinterpret_cast<char*>(ip + 1));
+        mprotect(reinterpret_cast<void*>(page), static_cast<size_t>(ps) * 2,
+                 PROT_READ | PROT_EXEC);
+        return true;
+    };
+
+    int patched = 0;
+    int seen_hit = 0;
+    for (const auto& s : segs) {
+        auto* p = reinterpret_cast<uint32_t*>(s.start);
+        const size_t n = (s.end - s.start) / 4;
+        for (size_t i = 0; i < n; i++) {
+            const uint32_t insn = p[i];
+            const bool is_bl = (insn & 0xFC000000u) == 0x94000000u;
+            const bool is_b = (insn & 0xFC000000u) == 0x14000000u;
+            if (!is_bl && !is_b) continue;
+            const int32_t imm26 = static_cast<int32_t>(insn << 6) >> 6;
+            const uintptr_t pc = s.start + i * 4;
+            const uintptr_t dest =
+                    pc + static_cast<uintptr_t>(static_cast<int64_t>(imm26) * 4);
+            if (dest != stub_u) continue;
+            seen_hit++;
+            if (retarget_bl_at(pc)) patched++;
+        }
+    }
+
+    // Known BL sites on this linker64 build (file VA 0xc4864 / 0xc4968 →
+    // stub 0xd78c0). Used when a prior mprotect split maps so a scan miss
+    // happens, or when --xp prevented a clean read before mprotect.
+    if (patched <= 0) {
+        static const uintptr_t kStubRelBl[] = {0x1305cu, 0x12f58u};
+        for (uintptr_t rel : kStubRelBl) {
+            if (retarget_bl_at(stub_u - rel)) {
+                seen_hit++;
+                patched++;
+            }
+        }
+    }
+
+    if (patched <= 0) {
+        // Veneer lives inside linker RX — never munmap it.
+        PLOGE("business so: openat call-site: no BL/B patched "
+              "(seen_hit=%d stub=%p veneer=%p segs=%zu)",
+              seen_hit, stub, veneer, segs.size());
+        return false;
+    }
+    g_orig_openat_svc_stub = reinterpret_cast<LinkerOpenatSvcFn>(stub);
+    PLOGE("business so: openat call-site OK patched=%d seen_hit=%d "
+          "stub_intact=%p veneer=%p segs=%zu",
+          patched, seen_hit, stub, veneer, segs.size());
+    return true;
+}
+#endif
+
 static void install_linker_extract_hooks() {
+    if (g_linker_mmap_hooked.load(std::memory_order_acquire)) return;
+    static std::mutex install_mu;
+    std::lock_guard<std::mutex> lock(install_mu);
+    if (g_linker_mmap_hooked.load(std::memory_order_acquire)) return;
+
     LinkerInfo li{};
     if (!find_linker_info(&li) || li.path[0] == 0) {
         PLOGE("business so: FATAL linker not found — extract-inode decrypt disabled");
+        xop_so_log(ANDROID_LOG_ERROR,
+                   "[XOP-SO] linker mmap hook skipped — linker not found");
         return;
     }
-    if (g_extract_hooks_attempted.exchange(true, std::memory_order_acq_rel)) return;
+    // Allow retry after a prior failure (do not permanently latch attempted).
+    g_extract_hooks_attempted.store(true, std::memory_order_release);
     bool mmap_ok = false;
     // Android linker (API 21+) prefixes its own libc wrappers with __dl_.
     // vivo linker64 BuildId 64d219a9 has __dl_mmap/__dl_mmap64 only; both are
@@ -2631,19 +3074,38 @@ static void install_linker_extract_hooks() {
     const char* mmap_hit = nullptr;
     void* mmap_addr = resolve_linker_symbol_any(
             li.path, li.load_bias, mmap_names, ARRAY_LEN(mmap_names), &mmap_hit);
+    if (mmap_addr != nullptr && linker_mmap_is_svc_stub(mmap_addr)) {
+        PLOGW("business so: linker %s is SVC stub — skip DobbyHook (use L2 "
+              "fd/memfd for exec-blocked) path=%s",
+              mmap_hit != nullptr ? mmap_hit : "mmap", li.path);
+        xop_so_log(ANDROID_LOG_WARN,
+                   "[XOP-SO] linker %s SVC stub — skip DobbyHook addr=%p "
+                   "(exec-blocked → L2 fd/memfd)",
+                   mmap_hit != nullptr ? mmap_hit : "mmap", mmap_addr);
+        mmap_addr = nullptr;
+    }
     if (mmap_addr != nullptr) {
         int rc = DobbyHook(mmap_addr, reinterpret_cast<dobby_dummy_func_t>(hooked_linker_mmap),
                            reinterpret_cast<dobby_dummy_func_t*>(&g_orig_linker_mmap));
         if (rc == 0) {
             mmap_ok = true;
             PLOGI("business so: linker %s hooked path=%s", mmap_hit, li.path);
+            xop_so_log(ANDROID_LOG_INFO,
+                       "[XOP-SO] linker %s DobbyHook ok path=%s addr=%p",
+                       mmap_hit, li.path, mmap_addr);
         } else {
             PLOGE("business so: FATAL linker %s DobbyHook rc=%d path=%s",
                   mmap_hit, rc, li.path);
+            xop_so_log(ANDROID_LOG_ERROR,
+                       "[XOP-SO] FATAL linker %s DobbyHook rc=%d path=%s",
+                       mmap_hit, rc, li.path);
         }
-    } else {
+    } else if (mmap_hit == nullptr) {
         PLOGE("business so: FATAL linker mmap symbol not found (tried mmap, __dl_mmap) path=%s",
               li.path);
+        xop_so_log(ANDROID_LOG_ERROR,
+                   "[XOP-SO] FATAL linker mmap symbol not found path=%s",
+                   li.path);
     }
 #if defined(__LP64__)
     // armeabi-v7a mmap64 takes off64_t. Hooking it with off_t mis-aligns the
@@ -2652,15 +3114,32 @@ static void install_linker_extract_hooks() {
     const char* mmap64_hit = nullptr;
     void* mmap64_addr = resolve_linker_symbol_any(
             li.path, li.load_bias, mmap64_names, ARRAY_LEN(mmap64_names), &mmap64_hit);
-    if (mmap64_addr != nullptr && mmap64_addr != mmap_addr) {
+    if (mmap64_addr != nullptr && mmap64_addr == mmap_addr) {
+        // Same SVC stub already skipped / hooked as mmap.
+        mmap64_addr = nullptr;
+    }
+    if (mmap64_addr != nullptr && linker_mmap_is_svc_stub(mmap64_addr)) {
+        PLOGW("business so: linker %s is SVC stub — skip DobbyHook",
+              mmap64_hit != nullptr ? mmap64_hit : "mmap64");
+        xop_so_log(ANDROID_LOG_WARN,
+                   "[XOP-SO] linker %s SVC stub — skip DobbyHook",
+                   mmap64_hit != nullptr ? mmap64_hit : "mmap64");
+        mmap64_addr = nullptr;
+    }
+    if (mmap64_addr != nullptr) {
         int rc = DobbyHook(mmap64_addr,
                            reinterpret_cast<dobby_dummy_func_t>(hooked_linker_mmap64),
                            reinterpret_cast<dobby_dummy_func_t*>(&g_orig_linker_mmap64));
         if (rc == 0) {
             mmap_ok = true;
             PLOGI("business so: linker %s hooked", mmap64_hit);
+            xop_so_log(ANDROID_LOG_INFO,
+                       "[XOP-SO] linker %s DobbyHook ok", mmap64_hit);
         } else {
             PLOGE("business so: FATAL linker %s DobbyHook rc=%d", mmap64_hit, rc);
+            xop_so_log(ANDROID_LOG_ERROR,
+                       "[XOP-SO] FATAL linker %s DobbyHook rc=%d",
+                       mmap64_hit, rc);
         }
     }
 #endif
@@ -2671,9 +3150,17 @@ static void install_linker_extract_hooks() {
         g_extract_inode_hooks_ok.store(true, std::memory_order_release);
         hide_extract_inode_helpers();
         PLOGI("business so: extract-inode in-memory decrypt enabled (mmap)");
+        xop_so_log(ANDROID_LOG_INFO,
+                   "[XOP-SO] extract-inode in-memory decrypt enabled (mmap) "
+                   "path=%s",
+                   li.path);
     } else {
         PLOGE("business so: FATAL linker mmap not hooked — so_plain only when that file is executable path=%s",
               li.path);
+        xop_so_log(ANDROID_LOG_ERROR,
+                   "[XOP-SO] FATAL linker mmap not hooked path=%s "
+                   "(exec-blocked will use L2 fd/memfd)",
+                   li.path);
     }
     // Do NOT DobbyHook call_constructors. On Meizu and vivo X200 the trampoline
     // zeroes .init_array, so plaintext libmmkv jumps to pc=0. Do NOT DobbyHook
@@ -2820,6 +3307,7 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
             r.output = extract;
             diag_emit(base, r);
         }
+        plan.layer = SoLoadLayer::L1ExtractPlain;
         PLOGI("business so: load L1 extract (already plain) %s", base.c_str());
         return plan;
     }
@@ -2835,13 +3323,14 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
         bool archived = file_exists_path(cipher)
                 || copy_file_bytes(extract, cipher, /*force=*/true);
         if (!archived) {
-            PLOGW("business so: L1 cipher archive failed %s — trying L2e", base.c_str());
+            PLOGW("business so: L1 cipher archive failed %s — next strategy", base.c_str());
         } else if (copy_file_bytes(plain_path, extract, /*force=*/true)) {
             note_extract_published(base);
             note_plain_inode(base, extract);
             plan.linker_name = extract;
             plan.content_path = extract;
             plan.use_library_fd = false;
+            plan.layer = SoLoadLayer::L1ExtractPlain;
             {
                 std::lock_guard<std::mutex> lock(g_dladdr_mu);
                 g_dladdr_extract[base] = extract;
@@ -2859,72 +3348,47 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
             PLOGI("business so: load L1 extract plain %s", base.c_str());
             return plan;
         } else {
-            PLOGW("business so: L1 publish failed %s — trying L2e", base.c_str());
+            PLOGW("business so: L1 publish failed %s — next strategy", base.c_str());
         }
     }
-    // Packaged extract file: always map that inode and RC4 .text in RAM.
-    // Applies to every keyed SO, not only packer l2e megacores. memfd leaves
-    // kernel maps as /memfd:<soname> (deleted); a JNI_OnLoad that derives a
-    // Java object from that path then calls GetObjectField(null).
-    // needs_extract_inode stays a packer flag (eager-skip / helper hide).
-    if (!extract.empty() && file_exists_path(extract)) {
-        const bool hooks = extract_inode_hooks_ok();
-        // No linker mmap hook: do not map packaged ciphertext when so_plain
-        // can be executed. targetSdk>=29 on Android 10+ rejects exec from
-        // code_cache; those devices stay on the packaged inode and decrypt
-        // .text inside the mmap hook before the linker relocates.
-        if (!hooks && !writable_app_exec_blocked()) {
-            plan.linker_name = plain_path;
-            plan.content_path = plain_path;
-            plan.so_plain_path = plain_path;
-            plan.use_library_fd = false;
-            plan.in_memory_decrypt = false;
-            if (!cache_root.empty()) {
-                std::string mirror_dir = cache_root + "/" + kLibMirror;
-                std::string mirror_so = mirror_dir + "/" + base;
-                mkdir(mirror_dir.c_str(), 0700);
-                (void)plant_hardlink_or_copy(plain_path, mirror_so);
-            }
-            {
-                std::lock_guard<std::mutex> lock(g_diag_mu);
-                SoDiagRec& r = g_diag[base];
-                r.layer = "L3";
-                r.state = "PLAINTEXT";
-                r.output = plain_path;
-                diag_emit(base, r);
-            }
-            PLOGI("business so: load L3 so_plain (linker mmap not hooked) %s", base.c_str());
-            xop_so_log(ANDROID_LOG_INFO,
-                       "[XOP-SO] name=%s layer=L3 so_plain (linker mmap not hooked) path=%s",
-                       base.c_str(), plain_path.c_str());
-            return plan;
+    // Plain-first: normal keyed SO with ready so_plain / mirror — never L2e.
+    if (prefer_plaintext_strategy(base)
+            && plaintext_ready_for_load(base, plain_path)) {
+        plan.linker_name = plain_path;
+        plan.content_path = plain_path;
+        plan.so_plain_path = plain_path;
+        plan.use_library_fd = false;
+        plan.in_memory_decrypt = false;
+        plan.layer = SoLoadLayer::L3HelperPlain;
+        if (!cache_root.empty()) {
+            std::string mirror_dir = cache_root + "/" + kLibMirror;
+            std::string mirror_so = mirror_dir + "/" + base;
+            mkdir(mirror_dir.c_str(), 0700);
+            (void)plant_hardlink_or_copy(plain_path, mirror_so);
         }
-        if (!hooks && !g_linker_mmap_hooked.load(std::memory_order_acquire)) {
-            plan.linker_name.clear();
-            plan.content_path.clear();
-            plan.use_library_fd = false;
-            plan.in_memory_decrypt = false;
-            {
-                std::lock_guard<std::mutex> lock(g_diag_mu);
-                SoDiagRec& r = g_diag[base];
-                r.layer = "L2e";
-                r.state = "ENCRYPTED";
-                r.output.clear();
-                diag_emit(base, r);
-            }
-            diag_log_dlopen(base, {}, "blocked_no_hooks");
-            PLOGE("business so: FATAL no linker mmap hook and so_plain not executable %s",
-                  base.c_str());
-            xop_so_log(ANDROID_LOG_ERROR,
-                       "[XOP-SO] FATAL name=%s no linker mmap hook and so_plain not executable",
-                       base.c_str());
-            return plan;
+        {
+            std::lock_guard<std::mutex> lock(g_diag_mu);
+            SoDiagRec& r = g_diag[base];
+            r.layer = "L3";
+            r.state = "PLAINTEXT";
+            r.output = plain_path;
+            diag_emit(base, r);
         }
+        PLOGI("business so: load L3 so_plain (plain-first) %s", base.c_str());
+        xop_so_log(ANDROID_LOG_INFO,
+                   "[XOP-SO] name=%s layer=L3 so_plain (plain-first) path=%s",
+                   base.c_str(), plain_path.c_str());
+        return plan;
+    }
+    // Packer l2e / exec-blocked: map packaged extract + RC4 .text in mmap hook.
+    // Never force this for every keyed SO. memfd left out (maps /memfd:).
+    if (!extract.empty() && file_exists_path(extract) && prefer_l2e_extract_load(base)) {
         if (!file_execmod_ok()) {
             plan.linker_name.clear();
             plan.content_path.clear();
             plan.use_library_fd = false;
             plan.in_memory_decrypt = false;
+            plan.layer = SoLoadLayer::Blocked;
             {
                 std::lock_guard<std::mutex> lock(g_diag_mu);
                 SoDiagRec& r = g_diag[base];
@@ -2946,6 +3410,7 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
         plan.content_path = extract;
         plan.use_library_fd = false;
         plan.in_memory_decrypt = true;
+        plan.layer = SoLoadLayer::L2eExtractDecrypt;
         {
             std::lock_guard<std::mutex> lock(g_dladdr_mu);
             g_dladdr_extract[base] = extract;
@@ -2962,6 +3427,95 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
               base.c_str());
         return plan;
     }
+    // Path-sensitive needs L2e but capability missing — refuse (no silent L3).
+    if (needs_extract_inode(base)) {
+        plan.linker_name.clear();
+        plan.content_path.clear();
+        plan.use_library_fd = false;
+        plan.in_memory_decrypt = false;
+        plan.layer = SoLoadLayer::Blocked;
+        {
+            std::lock_guard<std::mutex> lock(g_diag_mu);
+            SoDiagRec& r = g_diag[base];
+            r.layer = "L2e";
+            r.state = "ENCRYPTED";
+            r.output.clear();
+            diag_emit(base, r);
+        }
+        diag_log_dlopen(base, {}, "blocked_no_hooks");
+        PLOGE("business so: FATAL L2e required but hooks unavailable %s", base.c_str());
+        xop_so_log(ANDROID_LOG_ERROR,
+                   "[XOP-SO] FATAL name=%s L2e required (l2e/path-sensitive) "
+                   "but linker mmap hooks unavailable",
+                   base.c_str());
+        return plan;
+    }
+    // Exec-blocked without linker mmap: so_plain path-load is not executable
+    // (W^X), but LIBRARY_FD / memfd of plaintext bytes is. Prefer that over
+    // mapping packaged ciphertext (HeYuan SIGSEGV 0x1e0 when ClassLoader
+    // raced deferred bytehook and mmap hook failed on the tiny __dl_mmap stub).
+    if (writable_app_exec_blocked() && !can_use_l2e_extract(base)) {
+        ensure_plain_closure_for(base);
+        std::string fd_plain = plaintext_path_for_keyed(base);
+        if (fd_plain.empty()) fd_plain = plain_path;
+        if (!fd_plain.empty()
+                && (plaintext_ready_for_load(base, fd_plain)
+                    || file_exists_path(fd_plain))) {
+            plan.in_memory_decrypt = false;
+            plan.use_library_fd = true;
+            plan.content_path = fd_plain;
+            plan.so_plain_path = fd_plain;
+            plan.layer = SoLoadLayer::L2Fd;
+            if (!extract.empty() && file_exists_path(extract)) {
+                plan.linker_name = extract;
+            } else {
+                plan.linker_name = fd_plain;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_dladdr_mu);
+                g_dladdr_extract[base] = extract;
+            }
+            {
+                std::lock_guard<std::mutex> lock(g_diag_mu);
+                SoDiagRec& r = g_diag[base];
+                r.layer = "L2";
+                r.state = "PLAINTEXT";
+                r.output = fd_plain;
+                diag_emit(base, r);
+            }
+            PLOGI("business so: load L2 fd/memfd (exec-blocked, no mmap) %s",
+                  base.c_str());
+            xop_so_log(ANDROID_LOG_INFO,
+                       "[XOP-SO] name=%s layer=L2 fd/memfd (exec-blocked, no "
+                       "mmap hook) content=%s",
+                       base.c_str(), fd_plain.c_str());
+            return plan;
+        }
+        plan.linker_name.clear();
+        plan.content_path.clear();
+        plan.use_library_fd = false;
+        plan.in_memory_decrypt = false;
+        plan.layer = SoLoadLayer::Blocked;
+        {
+            std::lock_guard<std::mutex> lock(g_diag_mu);
+            SoDiagRec& r = g_diag[base];
+            r.layer = "L2e";
+            r.state = "ENCRYPTED";
+            r.output.clear();
+            diag_emit(base, r);
+        }
+        diag_log_dlopen(base, {}, "blocked_no_hooks");
+        PLOGE("business so: FATAL no linker mmap hook and no plaintext for "
+              "memfd %s",
+              base.c_str());
+        xop_so_log(ANDROID_LOG_ERROR,
+                   "[XOP-SO] FATAL name=%s no linker mmap hook and no "
+                   "plaintext for memfd",
+                   base.c_str());
+        return plan;
+    }
+    // Plain-first with extract still cipher: do not hard-fail here — fall
+    // through to L2/L3 helper planning (materialize may still publish so_plain).
     // Ensure lib_mirror has an entry ClassLoader can open. Prefer symlink →
     // extract when extract is already plain (maps resolve to /data/app).
     if (!cache_root.empty()) {
@@ -2974,11 +3528,10 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
             (void)plant_hardlink_or_copy(plain_path, mirror_so);
         }
     }
-    // Reached only when the packaged extract file is absent (L2e returned above
-    // whenever that inode exists). LIBRARY_FD here cannot show the stock maps
-    // path; it is the no-extract fallback, not the default keyed load.
+    // Reached when packaged extract is absent, or plain-first already handled
+    // above. LIBRARY_FD cannot show the stock maps path; no-extract fallback.
     const bool extract_cipher = plain_path == extract && !extract.empty()
-            && extract_inode_hooks_ok()
+            && prefer_l2e_extract_load(base)
             && !extract_holds_plaintext(base, extract);
     const bool fd_load = !extract_cipher && !needs_extract_inode(base)
             && !plain_path.empty() && plain_path != extract;
@@ -2987,6 +3540,7 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
         plan.use_library_fd = false;
         plan.linker_name = plain_path;
         plan.content_path = plain_path;
+        plan.layer = SoLoadLayer::L2eExtractDecrypt;
     } else if (fd_load) {
         // Content stays the plaintext file. The dlopen name is the packaged
         // extract path only for the call that actually passes the fd. If that
@@ -2995,6 +3549,7 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
         plan.use_library_fd = true;
         plan.content_path = plain_path;
         plan.so_plain_path = plain_path;
+        plan.layer = SoLoadLayer::L2Fd;
         if (!extract.empty() && file_exists_path(extract)) {
             plan.linker_name = extract;
         } else {
@@ -3004,6 +3559,7 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
         plan.linker_name.clear();
         plan.content_path.clear();
         plan.use_library_fd = false;
+        plan.layer = SoLoadLayer::Blocked;
         PLOGE("business so: refuse ciphertext path-load %s", base.c_str());
         xop_so_log(ANDROID_LOG_ERROR,
                    "[XOP-SO] FATAL name=%s refuse ciphertext extract path-load",
@@ -3014,6 +3570,7 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
         plan.use_library_fd = false;
         plan.linker_name = plain_path;
         plan.content_path = plain_path;
+        plan.layer = SoLoadLayer::L3HelperPlain;
     }
     {
         std::lock_guard<std::mutex> lock(g_dladdr_mu);
@@ -3032,7 +3589,7 @@ static KeyedOpenPlan plan_keyed_open(const std::string& base, const std::string&
         diag_emit(base, r);
     }
     if (extract_cipher) {
-        PLOGI("business so: load opportunistic L2e extract inode %s", base.c_str());
+        PLOGI("business so: load L2e extract inode (fallback) %s", base.c_str());
     } else if (fd_load) {
         PLOGI("business so: load L2 fd name=%s content=%s",
               plan.linker_name.c_str(), plan.content_path.c_str());
@@ -3112,15 +3669,31 @@ static AndroidDlopenExtFn resolve_android_dlopen_ext() {
 /**
  * Android 10+ rejects executable mappings from writable app dirs
  * (code_cache/so_plain) when the app targets API 29 or newer.
+ *
+ * Result is cached: the dlsym of android_get_application_target_sdk_version
+ * must never run under hooked linker openat (re-enters linker → null soinfo
+ * SIGSEGV at get_target_sdk_version).
  */
+static std::atomic_int g_writable_app_exec_blocked_cache{-1}; // -1 unknown, 0/1
+
 static bool writable_app_exec_blocked() {
 #if defined(__ANDROID__)
-    if (android_get_device_api_level() < 29) return false;
+    const int cached = g_writable_app_exec_blocked_cache.load(std::memory_order_acquire);
+    if (cached >= 0) return cached != 0;
+    if (android_get_device_api_level() < 29) {
+        g_writable_app_exec_blocked_cache.store(0, std::memory_order_release);
+        return false;
+    }
+    // Inside linker openat: do not dlsym. Device API≥29 → treat as blocked.
+    if (g_in_linker_openat_hook > 0) {
+        return true;
+    }
     using TargetFn = int (*)();
     auto* fn = reinterpret_cast<TargetFn>(
             dlsym(RTLD_DEFAULT, "android_get_application_target_sdk_version"));
-    if (fn == nullptr) return true;
-    return fn() >= 29;
+    const bool blocked = (fn == nullptr) || fn() >= 29;
+    g_writable_app_exec_blocked_cache.store(blocked ? 1 : 0, std::memory_order_release);
+    return blocked;
 #else
     return false;
 #endif
@@ -4679,36 +5252,40 @@ void materialize_decrypted_sos() {
         PLOGW("business so: dirs unset — skip materialize");
         return;
     }
+    // targetSdk>=29: so_plain under code_cache is not path-executable.
+    // NativeLibDirRedirect skips ClassLoader helper for these apps, so
+    // publishing so_plain is safe as memfd/LIBRARY_FD content when linker
+    // mmap L2e is unavailable. Do not preload/pin path-loads of so_plain.
+    if (writable_app_exec_blocked()) {
+        materialize_all_keyed_sos();
+        auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now() - t0)
+                          .count();
+        PLOGI("business so: attach materialize only (exec-blocked; no pin) "
+              "keyed=%zu cost_ms=%lld",
+              keyed_n, static_cast<long long>(ms));
+        xop_so_log(ANDROID_LOG_INFO,
+                   "[XOP-SO] attach materialize only (exec-blocked) keyed=%zu "
+                   "cost_ms=%lld",
+                   keyed_n, static_cast<long long>(ms));
+        return;
+    }
+
     std::string out_dir = cache_root + "/so_plain";
     mkdir(out_dir.c_str(), 0700);
 
-    // Attach must not RC4/hash/pin the full keyed set when dlopen hooks can
-    // rewrite the load onto so_plain (Hi-MC homepage). Extract-inode mmap
-    // hooks alone are not enough: ClassLoader is helper-first, so an empty
-    // so_plain falls through to packaged ciphertext and decrypts inside the
-    // app's loadLibrary. That overlaps ad-SDK init with the first layout.
-    // bytehook init failure (dlopen hooks down, mmap hooks up) takes this path.
-    if (!dlopen_hooks_ok()) {
-        PLOGW("business so: dlopen hooks down — force full materialize "
-              "(extract_ok=%d)",
-              extract_inode_hooks_ok() ? 1 : 0);
-        materialize_all_keyed_sos();
-        return;
-    }
+    // Plain-first (Hi-MC): always publish so_plain / lib_mirror, then pin
+    // before linker hooks — fixes SIGSEGV 0x1e0 from DT_NEEDED on extract.
+    (void)keyed_n;
+    materialize_all_keyed_sos();
+    preload_so_plain();
     auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
                       std::chrono::steady_clock::now() - t0)
                       .count();
-    xop_so_log(ANDROID_LOG_INFO,
-               "[XOP-SO] attach skip full materialize hooks_ok=%d extract_ok=%d "
-               "openat_ok=%d keyed=%zu cost_ms=%lld",
-               dlopen_hooks_ok() ? 1 : 0,
-               extract_inode_hooks_ok() ? 1 : 0,
-               linker_open_hooks_ok() ? 1 : 0,
-               keyed_n, static_cast<long long>(ms));
-    PLOGI("business so: attach skip full materialize hooks_ok=%d keyed=%zu cost_ms=%lld",
-          dlopen_hooks_ok() ? 1 : 0, keyed_n, static_cast<long long>(ms));
-    (void)ms;
-    (void)keyed_n;
+    PLOGI("business so: attach materialize+pin done hooks_ok=%d extract_ok=%d "
+          "keyed=%zu cost_ms=%lld",
+          dlopen_hooks_ok() ? 1 : 0, extract_inode_hooks_ok() ? 1 : 0,
+          keyed_n, static_cast<long long>(ms));
 }
 
 /** Read DT_NEEDED basenames from an on-disk ELF (empty on parse failure).
@@ -5034,7 +5611,14 @@ void preload_so_plain() {
     }
     if (!has_sokeys()) return;
     const bool hooks = dlopen_hooks_ok() || extract_inode_hooks_ok();
-    PLOGI("business so: preload begin on-demand hooks_ok=%d", hooks ? 1 : 0);
+    // Plain-first (targetSdk<29 / so_plain executable): linker DT_NEEDED still
+    // resolves via ApplicationInfo.nativeLibraryDir (packaged extract) and
+    // bypasses bytehook. Working l2egate pins every keyed SO from so_plain
+    // before ClassLoader loadLibrary; skipping pin when hooks_ok left Hi-MC
+    // mapping extract ciphertext under skip-mmap → SIGSEGV 0x1e0.
+    const bool must_pin = !writable_app_exec_blocked() || !hooks;
+    PLOGI("business so: preload begin hooks_ok=%d must_pin=%d",
+          hooks ? 1 : 0, must_pin ? 1 : 0);
     auto t0 = std::chrono::steady_clock::now();
     std::string cache_root;
     size_t keyed_n = 0;
@@ -5045,7 +5629,7 @@ void preload_so_plain() {
     }
     if (cache_root.empty()) return;
 
-    if (!hooks) {
+    if (must_pin) {
         if (!g_linker_mmap_hooked.load(std::memory_order_acquire)
                 && writable_app_exec_blocked()) {
             PLOGE("business so: FATAL preload skipped — no linker mmap hook "
@@ -5055,7 +5639,11 @@ void preload_so_plain() {
                        "and so_plain not executable");
             return;
         }
-        PLOGW("business so: preload — hooks missing, force full materialize + pin");
+        if (!hooks) {
+            PLOGW("business so: preload — hooks missing, force full materialize + pin");
+        } else {
+            PLOGI("business so: preload — plain-first pin (DT_NEEDED bypass guard)");
+        }
         materialize_all_keyed_sos();
         std::string plain_dir = cache_root + "/so_plain";
         std::unordered_set<std::string> visiting;
@@ -5091,7 +5679,11 @@ void preload_so_plain() {
                keyed_n, static_cast<long long>(ms));
     PLOGI("business so: preload skip pin on-demand keyed=%zu cost_ms=%lld",
           keyed_n, static_cast<long long>(ms));
-    fill_so_plain_async();
+    // Do not async-fill so_plain on exec-blocked apps — ClassLoader helper-first
+    // would later load non-executable plaintext from code_cache.
+    if (!writable_app_exec_blocked()) {
+        fill_so_plain_async();
+    }
 }
 
 /**
@@ -5216,7 +5808,9 @@ static std::string path_for_dlopen(const char* filename) {
         return filename;
     }
 
-    if (extract_inode_hooks_ok()) {
+    // L2e path only for packer l2e / exec-blocked (prefer_l2e_extract_load).
+    // Normal keyed SO falls through to so_plain / lib_mirror materialize.
+    {
         std::string nld;
         bool keyed = false;
         {
@@ -5224,34 +5818,40 @@ static std::string path_for_dlopen(const char* filename) {
             nld = g_native_lib_dir;
             keyed = find_key_unlocked(base) != nullptr;
         }
-        if (!keyed) {
-            return filename;
-        }
-        std::string extract = nld.empty() ? std::string() : (nld + "/" + base);
-        const bool class_b = needs_extract_inode(base);
-        // so_plain warm must not steal the load. A ready mirror used to return
-        // here and plan_keyed_open then memfd'd it, so maps showed
-        // /memfd:<soname> (deleted) even when execmod could map extract.
-        if (!extract.empty() && file_exists_path(extract)) {
-            if (!file_execmod_ok()) {
-                PLOGE("business so: FATAL execmod denied, refuse L2e dlopen %s",
+        if (keyed && prefer_l2e_extract_load(base)) {
+            std::string extract = nld.empty() ? std::string() : (nld + "/" + base);
+            const bool class_b = needs_extract_inode(base);
+            if (!extract.empty() && file_exists_path(extract)) {
+                if (!file_execmod_ok()) {
+                    PLOGE("business so: FATAL execmod denied, refuse L2e dlopen %s",
+                          base.c_str());
+                    xop_so_log(ANDROID_LOG_ERROR,
+                               "[XOP-SO] FATAL name=%s execmod denied — refuse l2e "
+                               "extract load",
+                               base.c_str());
+                    diag_log_dlopen(base, {}, "blocked_execmod");
+                    return {};
+                }
+                hide_extract_inode_helpers();
+                pin_plain_needed_for_extract(extract);
+                diag_log_dlopen(base, extract, class_b ? "l2e_extract" : "l2e_runtime");
+                return extract;
+            }
+            if (needs_extract_inode(base)) {
+                diag_log_dlopen(base, {}, "blocked_no_extract");
+                PLOGE("business so: FATAL L2e required but extract missing %s",
                       base.c_str());
-                xop_so_log(ANDROID_LOG_ERROR,
-                           "[XOP-SO] FATAL name=%s execmod denied — refuse l2e "
-                           "extract load",
-                           base.c_str());
-                diag_log_dlopen(base, {}, "blocked_execmod");
                 return {};
             }
-            hide_extract_inode_helpers();
-            pin_plain_needed_for_extract(extract);
-            diag_log_dlopen(base, extract, class_b ? "l2e_extract" : "l2e_ondemand");
-            return extract;
+        } else if (keyed && needs_extract_inode(base) && !can_use_l2e_extract(base)) {
+            diag_log_dlopen(base, {}, "blocked_no_hooks");
+            PLOGE("business so: FATAL L2e required but hooks unavailable %s",
+                  base.c_str());
+            return {};
         }
     }
 
-    // Hooks missing, or no packaged extract file.
-    // Materialize keyed self + DT_NEEDED onto so_plain.
+    // Plain-first / hooks missing / no L2e extract: materialize onto so_plain.
     ensure_plain_closure_for(base);
 
     {
@@ -5800,10 +6400,9 @@ static FILE* fake_fopen(const char* path, const char* mode) {
 /**
  * If the linker/app opens extract ciphertext for a keyed non-L2e SO
  * (absolute packaged path or relative DT_NEEDED name via dirfd), redirect to
- * so_plain after on-demand RC4. L2e keeps the extract inode.
+ * so_plain after on-demand RC4, or Block when plaintext is not ready.
+ * L2e keeps the extract inode (None).
  */
-static thread_local int g_in_keyed_open_rewrite = 0;
-
 static bool is_packaged_lib_abs(const char* pathname) {
     if (pathname == nullptr || pathname[0] != '/') return false;
     std::string nld;
@@ -5828,27 +6427,130 @@ static bool is_packaged_lib_abs(const char* pathname) {
     return false;
 }
 
-static std::string redirect_keyed_open_path(const char* pathname) {
-    if (pathname == nullptr || pathname[0] == '\0') return {};
-    if (strstr(pathname, "/so_plain/") != nullptr) return {};
-    if (strstr(pathname, "/lib_mirror/") != nullptr) return {};
-    if (strstr(pathname, "/.xop_plain/") != nullptr) return {};
+static OpenRewriteResult rewrite_keyed_open_path(const char* pathname) {
+    OpenRewriteResult out;
+    if (pathname == nullptr || pathname[0] == '\0') return out;
+    if (strstr(pathname, "/so_plain/") != nullptr) return out;
+    if (strstr(pathname, "/lib_mirror/") != nullptr) return out;
+    if (strstr(pathname, "/.xop_plain/") != nullptr) return out;
     std::string base = basename_of(pathname);
-    if (!is_keyed_basename(base)) return {};
-    if (extract_inode_hooks_ok()) return {};
+    if (!is_keyed_basename(base)) return out;
+    // Exec-blocked / L2e: never rewrite packaged extract → so_plain (not
+    // executable). Linker must map the extract inode for mmap RC4.
+    if (writable_app_exec_blocked() || prefer_l2e_extract_load(base)
+            || needs_extract_inode(base)) {
+        return out;
+    }
     const bool abs = pathname[0] == '/';
-    if (abs && !is_packaged_lib_abs(pathname)) return {};
-    if (g_in_keyed_open_rewrite > 0) return {};
-    ++g_in_keyed_open_rewrite;
-    ensure_plain_closure_for(base);
-    --g_in_keyed_open_rewrite;
+    if (abs && !is_packaged_lib_abs(pathname)) return out;
+    if (g_in_keyed_open_rewrite > 0) return out;
+    // Prefer an already-materialized plain file. Avoid ensure_plain_closure_for
+    // when we are inside linker openat (g_in_linker_openat_hook): that path
+    // dlsym's and SIGSEGVs. Outside the linker, still fill the closure.
     std::string plain = plaintext_path_for_keyed(base);
-    if (plain.empty()) return {};
-    if (abs && plain == pathname) return {};
+    if (plain.empty() || !file_exists_path(plain)) {
+        if (g_in_linker_openat_hook > 0) return out;
+        ++g_in_keyed_open_rewrite;
+        ensure_plain_closure_for(base);
+        --g_in_keyed_open_rewrite;
+        plain = plaintext_path_for_keyed(base);
+    }
+    // Prefer Redirect whenever a helper file exists. Do not hard-Block here:
+    // ClassLoader / ART may fall back to an unhooked packaged path after ENOENT,
+    // which maps extract ciphertext (Hi-MC SIGSEGV). Mmap guard still refuses
+    // non-L2e extract decrypt; path_for_dlopen / plan_keyed_open stay fail-closed.
+    if (!plain.empty()
+            && (plaintext_ready_for_load(base, plain) || file_exists_path(plain))) {
+        if (abs && plain == pathname) return out;
+        out.action = OpenRewriteAction::Redirect;
+        out.path = std::move(plain);
+        xop_so_log(ANDROID_LOG_INFO,
+                   "[XOP-SO] open rewrite %s -> %s",
+                   pathname, out.path.c_str());
+        return out;
+    }
+    if (prefer_plaintext_strategy(base)
+            || (!prefer_l2e_extract_load(base) && !needs_extract_inode(base))) {
+        xop_so_log(ANDROID_LOG_WARN,
+                   "[XOP-SO] open leave %s (plain helper missing for %s; "
+                   "mmap guard must refuse extract ciphertext)",
+                   pathname, base.c_str());
+    }
+    return out;
+}
+
+/** Apply rewrite: false → caller returns -1 with errno set; true → *use_path. */
+static bool apply_keyed_open_rewrite(const char* pathname, const char** use_path) {
+    static thread_local std::string s_redir;
+    OpenRewriteResult r = rewrite_keyed_open_path(pathname);
+    if (r.action == OpenRewriteAction::Block) {
+        errno = r.error != 0 ? r.error : ENOENT;
+        *use_path = pathname;
+        return false;
+    }
+    if (r.action == OpenRewriteAction::Redirect) {
+        s_redir = std::move(r.path);
+        *use_path = s_redir.c_str();
+        return true;
+    }
+    *use_path = pathname;
+    return true;
+}
+
+/**
+ * Exec-blocked without linker mmap: ClassLoader/linker open packaged ciphertext
+ * via openat (bytehook dlopen often misses apex nativeloader internal calls).
+ * Return a memfd filled with so_plain bytes so PROT_EXEC mmap works under W^X.
+ * @return >=0 memfd, or -1 to fall through to normal open.
+ */
+static int try_execblocked_memfd_open(const char* pathname, int flags) {
+    if (pathname == nullptr || pathname[0] == '\0') return -1;
+    if ((flags & O_ACCMODE) != O_RDONLY) return -1;
+    if (!writable_app_exec_blocked()) return -1;
+    if (g_linker_mmap_hooked.load(std::memory_order_acquire)) return -1;
+    if (strstr(pathname, "/so_plain/") != nullptr
+            || strstr(pathname, "/lib_mirror/") != nullptr
+            || strstr(pathname, "/.xop_plain/") != nullptr
+            || strstr(pathname, "memfd:") != nullptr) {
+        return -1;
+    }
+    std::string base = basename_of(pathname);
+    if (!is_keyed_basename(base)) return -1;
+    // Path-sensitive must keep extract inode identity — no memfd.
+    if (needs_extract_inode(base)) return -1;
+    if (pathname[0] == '/' && !is_packaged_lib_abs(pathname)) return -1;
+    if (g_in_keyed_open_rewrite > 0) return -1;
+    // Never ensure_plain_closure_for here: this runs under linker __dl___openat
+    // (call-site/SVC hook). Closure materialize → dlsym re-enters the linker and
+    // SIGSEGVs (soinfo::get_target_sdk_version on null). Plain must already exist
+    // from finishBusinessSoDecrypt / deferred materialize.
+    std::string plain = plaintext_path_for_keyed(base);
+    if (plain.empty() || !file_exists_path(plain)) return -1;
+    // HeYuan ships multi-MB industry SOs; allow up to 64MiB for this path.
+    static constexpr off_t kExecBlockedMemfdMax = 64 * 1024 * 1024;
+    int mfd = create_memfd_from_path(plain, base.c_str(), kExecBlockedMemfdMax);
+    if (mfd < 0) {
+        xop_so_log(ANDROID_LOG_WARN,
+                   "[XOP-SO] open memfd replace failed name=%s plain=%s",
+                   base.c_str(), plain.c_str());
+        return -1;
+    }
+    mark_keyed_mapped_plain(base);
+    {
+        std::string nld;
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            nld = g_native_lib_dir;
+        }
+        if (!nld.empty()) {
+            std::lock_guard<std::mutex> lock(g_dladdr_mu);
+            g_dladdr_extract[base] = nld + "/" + base;
+        }
+    }
     xop_so_log(ANDROID_LOG_INFO,
-               "[XOP-SO] open rewrite %s -> %s",
+               "[XOP-SO] open memfd replace %s <- %s (exec-blocked, no mmap)",
                pathname, plain.c_str());
-    return plain;
+    return mfd;
 }
 
 static int fake_openat(int dirfd, const char* pathname, int flags, ...) {
@@ -5865,8 +6567,10 @@ static int fake_openat(int dirfd, const char* pathname, int flags, ...) {
         int fd = build_spoofed_maps_fd();
         if (fd >= 0) return fd;
     }
-    std::string redir = redirect_keyed_open_path(pathname);
-    const char* use = redir.empty() ? pathname : redir.c_str();
+    int mfd = try_execblocked_memfd_open(pathname, flags);
+    if (mfd >= 0) return mfd;
+    const char* use = pathname;
+    if (!apply_keyed_open_rewrite(pathname, &use)) return -1;
     return BYTEHOOK_CALL_PREV(fake_openat, dirfd, use, flags, mode);
 }
 
@@ -5884,8 +6588,10 @@ static int fake_open(const char* pathname, int flags, ...) {
         int fd = build_spoofed_maps_fd();
         if (fd >= 0) return fd;
     }
-    std::string redir = redirect_keyed_open_path(pathname);
-    const char* use = redir.empty() ? pathname : redir.c_str();
+    int mfd = try_execblocked_memfd_open(pathname, flags);
+    if (mfd >= 0) return mfd;
+    const char* use = pathname;
+    if (!apply_keyed_open_rewrite(pathname, &use)) return -1;
     return BYTEHOOK_CALL_PREV(fake_open, use, flags, mode);
 }
 
@@ -5897,8 +6603,10 @@ static int fake___openat(int dirfd, const char* pathname, int flags, int mode) {
         int fd = build_spoofed_maps_fd();
         if (fd >= 0) return fd;
     }
-    std::string redir = redirect_keyed_open_path(pathname);
-    const char* use = redir.empty() ? pathname : redir.c_str();
+    int mfd = try_execblocked_memfd_open(pathname, flags);
+    if (mfd >= 0) return mfd;
+    const char* use = pathname;
+    if (!apply_keyed_open_rewrite(pathname, &use)) return -1;
     return BYTEHOOK_CALL_PREV(fake___openat, dirfd, use, flags, mode);
 }
 #endif
@@ -5918,17 +6626,32 @@ static int hooked_linker_openat4(int dirfd, const char* pathname, int flags, int
     };
     if (depth > 0) return call_orig(dirfd, pathname, flags, mode);
     ++depth;
+    ++g_in_linker_openat_hook;
     if (pathname != nullptr && is_proc_maps_path(pathname)
             && (flags & O_ACCMODE) == O_RDONLY) {
         int fd = build_spoofed_maps_fd();
         if (fd >= 0) {
+            --g_in_linker_openat_hook;
             --depth;
             return fd;
         }
     }
-    std::string redir = redirect_keyed_open_path(pathname);
-    const char* use = redir.empty() ? pathname : redir.c_str();
+    {
+        int mfd = try_execblocked_memfd_open(pathname, flags);
+        if (mfd >= 0) {
+            --g_in_linker_openat_hook;
+            --depth;
+            return mfd;
+        }
+    }
+    const char* use = pathname;
+    if (!apply_keyed_open_rewrite(pathname, &use)) {
+        --g_in_linker_openat_hook;
+        --depth;
+        return -1;
+    }
     int fd = call_orig(dirfd, use, flags, mode);
+    --g_in_linker_openat_hook;
     --depth;
     return fd;
 }
@@ -5943,17 +6666,32 @@ static int hooked_linker_open3(const char* pathname, int flags, int mode) {
     };
     if (depth > 0) return call_orig(pathname, flags, mode);
     ++depth;
+    ++g_in_linker_openat_hook;
     if (pathname != nullptr && is_proc_maps_path(pathname)
             && (flags & O_ACCMODE) == O_RDONLY) {
         int fd = build_spoofed_maps_fd();
         if (fd >= 0) {
+            --g_in_linker_openat_hook;
             --depth;
             return fd;
         }
     }
-    std::string redir = redirect_keyed_open_path(pathname);
-    const char* use = redir.empty() ? pathname : redir.c_str();
+    {
+        int mfd = try_execblocked_memfd_open(pathname, flags);
+        if (mfd >= 0) {
+            --g_in_linker_openat_hook;
+            --depth;
+            return mfd;
+        }
+    }
+    const char* use = pathname;
+    if (!apply_keyed_open_rewrite(pathname, &use)) {
+        --g_in_linker_openat_hook;
+        --depth;
+        return -1;
+    }
     int fd = call_orig(use, flags, mode);
+    --g_in_linker_openat_hook;
     --depth;
     return fd;
 }
@@ -5992,6 +6730,18 @@ static bool hook_linker_import(const char* linker_path, const char* sym, void* f
 }
 
 static void install_linker_open_hooks() {
+    // Idempotent: early + deferred both call this. Re-running after a successful
+    // DJI-safe call-site install re-patches already-retargeted BLs and fails.
+    if (g_linker_open_hooks_ok.load(std::memory_order_acquire)) {
+        return;
+    }
+#if defined(__aarch64__) && defined(__ANDROID__)
+    if (g_orig_openat_svc_stub != nullptr) {
+        return;
+    }
+#endif
+    // Cache targetSdk / exec-block before arming openat (dlsym is unsafe after).
+    (void)writable_app_exec_blocked();
     LinkerInfo li{};
     if (!find_linker_info(&li) || li.path[0] == 0) {
         PLOGW("business so: linker not found — openat rewrite skipped");
@@ -6034,6 +6784,69 @@ static void install_linker_open_hooks() {
         }
     }
 
+    // Library opens use local __dl_open (full function), not always imported
+    // openat. SVC-stub __dl___openat must not be DobbyHook'd (same trampoline
+    // corruption as __dl_mmap). Hooking __dl_open lets exec-blocked memfd
+    // replace see ClassLoader extract opens (HeYuan libSdkHelper_sdk SIGILL).
+    if (g_orig_linker_open3 == nullptr) {
+        const char* open_names[] = {"__dl_open", "open", "__dl_open64", "open64",
+                                    nullptr};
+        for (int i = 0; open_names[i] != nullptr; i++) {
+            void* addr = resolve_linker_symbol(li.path, li.load_bias, open_names[i],
+                                              nullptr);
+            if (addr == nullptr || linker_mmap_is_svc_stub(addr)) continue;
+            int rc = DobbyHook(addr,
+                               reinterpret_cast<dobby_dummy_func_t>(hooked_linker_open3),
+                               reinterpret_cast<dobby_dummy_func_t*>(&g_orig_linker_open3));
+            if (rc == 0) {
+                any = true;
+                PLOGI("business so: linker %s DobbyHook path=%s", open_names[i],
+                      li.path);
+                xop_so_log(ANDROID_LOG_INFO,
+                           "[XOP-SO] linker %s DobbyHook ok path=%s",
+                           open_names[i], li.path);
+                break;
+            }
+        }
+    }
+
+#if defined(__aarch64__) && defined(__ANDROID__)
+    // open_library_at_path → __dl___openat (SVC stub).
+    // HeYuan: rewrite stub bytes (proven).
+    // DJI competition-v5: stub rewrite → SIGSEGV on later plaintext opens;
+    // keep stub intact and retarget BL call sites instead.
+    {
+        void* openat_stub = resolve_linker_symbol(li.path, li.load_bias,
+                                                  "__dl___openat", nullptr);
+        if (openat_stub == nullptr) {
+            PLOGW("business so: __dl___openat not found path=%s", li.path);
+        } else if (prefer_openat_callsite_hook()) {
+            if (patch_linker_openat_callsites(
+                        openat_stub,
+                        reinterpret_cast<void*>(hooked_linker_openat_svc))) {
+                any = true;
+                PLOGE("business so: __dl___openat call-site hook OK (DJI-safe) "
+                      "path=%s",
+                      li.path);
+            } else {
+                // Do not fall back to stub rewrite on DJI — that SIGSEGVs.
+                PLOGE("business so: DJI-safe openat call-site hook FAILED — "
+                      "stub left intact path=%s",
+                      li.path);
+            }
+        } else if (patch_linker_svc_stub(
+                           openat_stub,
+                           reinterpret_cast<void*>(hooked_linker_openat_svc))) {
+            any = true;
+            PLOGE("business so: linker __dl___openat SVC stub patched path=%s",
+                  li.path);
+            xop_so_log(ANDROID_LOG_INFO,
+                       "[XOP-SO] linker __dl___openat SVC stub patched path=%s",
+                       li.path);
+        }
+    }
+#endif
+
     g_linker_open_hooks_ok.store(any, std::memory_order_release);
     if (any) {
         xop_so_log(ANDROID_LOG_INFO,
@@ -6075,10 +6888,30 @@ void install_business_so_extract_hooks_early() {
     if (!has_sokeys()) {
         return;
     }
+    // Plain-first: materialize_decrypted_sos already pinned so_plain. Installing
+    // linker mmap here still armed in-memory RC4 for any later extract map and
+    // SIGBUS'd RenderThread on SPRING2 (p0h) despite prefer_l2e=false skip.
+    // L2e / exec-blocked still need early mmap+open; they never take this pin
+    // path.
+    if (!writable_app_exec_blocked()) {
+        PLOGI("business so: skip early linker hooks (plain-first already pinned)");
+        return;
+    }
     install_linker_extract_hooks();
     install_linker_open_hooks();
-    PLOGI("business so: early extract-inode / linker-open hooks "
-          "(dlopen bytehooks still deferred)");
+    // Exec-blocked: ClassLoader loadLibrary runs before first UI frame, so
+    // deferred bytehook never sees the first keyed loads. Arm dlopen rewrite
+    // now — plan_keyed_open can L2e (mmap) or L2 fd/memfd (no mmap). Plain-first
+    // apps keep deferral to protect OEM HWUI.
+    install_business_so_hooks();
+    PLOGI("business so: early extract-inode / linker-open / dlopen hooks "
+          "(exec-blocked/L2e)");
+    xop_so_log(ANDROID_LOG_INFO,
+               "[XOP-SO] early hooks armed (exec-blocked) mmap=%d open=%d "
+               "dlopen=%d",
+               g_linker_mmap_hooked.load(std::memory_order_acquire) ? 1 : 0,
+               g_linker_open_hooks_ok.load(std::memory_order_acquire) ? 1 : 0,
+               g_dlopen_hooks_ok.load(std::memory_order_acquire) ? 1 : 0);
 }
 
 void install_business_so_hooks() {
@@ -6180,7 +7013,26 @@ void install_business_so_hooks() {
     if (s12) PLOGI("business so: __realpath_chk hooked");
     else PLOGW("business so: __realpath_chk hook failed");
 
-    install_linker_extract_hooks();
+    // Plain-first apps already pinned so_plain and must not arm linker mmap
+    // RC4 (SPRING2 RenderThread SIGBUS). Exec-blocked / path-sensitive still
+    // need extract-inode decrypt.
+    bool need_mmap = writable_app_exec_blocked();
+    if (!need_mmap) {
+        std::vector<std::string> names;
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            for (const auto& k : g_keys) names.push_back(k.name);
+        }
+        for (const auto& n : names) {
+            if (needs_extract_inode(n)) {
+                need_mmap = true;
+                break;
+            }
+        }
+    }
+    if (need_mmap) {
+        install_linker_extract_hooks();
+    }
     install_linker_open_hooks();
 
     const bool any = (s1 != nullptr) || (s2 != nullptr) || (s3 != nullptr);

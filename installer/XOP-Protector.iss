@@ -10,7 +10,7 @@
 ; best-effort synced afterward (restartreplace if still locked).
 
 #define MyAppName "XopProtector"
-#define MyAppVersion "0.8.6"
+#define MyAppVersion "0.8.8"
 #define MyAppPublisher "XOP"
 #define MyAppExeName "XopProtectorApp.exe"
 #define MyAppLegacyExeName "XopProtector.exe"

@@ -26,6 +26,12 @@
 {1}</value></data>
   <data name="Nav_Settings" xml:space="preserve"><value>设置</value></data>
   <data name="Nav_SettingsSub" xml:space="preserve"><value>设置</value></data>
+  <data name="Nav_Contact" xml:space="preserve"><value>联系我们</value></data>
+  <data name="Nav_ContactSub" xml:space="preserve"><value>联系</value></data>
+  <data name="Contact_Title" xml:space="preserve"><value>联系我们</value></data>
+  <data name="Contact_Sub" xml:space="preserve"><value>官网与微信</value></data>
+  <data name="Contact_Website" xml:space="preserve"><value>我们的官网</value></data>
+  <data name="Contact_WeChat" xml:space="preserve"><value>微信</value></data>
   <data name="Harden_Cancel" xml:space="preserve"><value>取消</value></data>
   <data name="Harden_SelectAppFirst" xml:space="preserve"><value>请先选择应用文件</value></data>
   <data name="Harden_OpenFolder" xml:space="preserve"><value>打开目录</value></data>

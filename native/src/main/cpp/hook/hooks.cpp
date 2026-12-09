@@ -431,16 +431,14 @@ static void LoadClassV23(void* thiz, const void* self, const void* dex_file,
 }
 
 static bool hook_define_class() {
-    // Android 10 (API 29) x86: Dobby replace of DefineClass scrambles the
-    // ClassDef& such that ART aborts in GetIndexForClassDef
-    // (&class_def < class_defs_). Arm64/11+ keep DefineClass; API<=29 uses
-    // LoadClass first (see install_hooks).
-    if (runtime_state().sdk_level <= 29) {
+    // x86/x86_64: Dobby replace of DefineClass scrambles ClassDef& such that
+    // ART aborts in GetIndexForClassDef (&class_def < class_defs_ / unaligned).
+    // Seen on API 29 and Android 11+ (API>=30) emulators; arm64 keeps DefineClass.
+    // install_hooks falls back to LoadClass when this returns false.
 #if defined(__i386__) || defined(__x86_64__)
-        PLOGE("sdk=%d x86: skip DefineClass Dobby hook", runtime_state().sdk_level);
-        return false;
+    PLOGE("sdk=%d x86: skip DefineClass Dobby hook", runtime_state().sdk_level);
+    return false;
 #endif
-    }
     char sym[512] = {0};
     void* addr = nullptr;
     bool use_v36 = false;
