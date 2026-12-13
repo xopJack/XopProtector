@@ -7,7 +7,7 @@
 
 **Date:** {{YYYY-MM-DD}}
 
-Apache-2.0 Android APK protector (packer CLI + native shell + Windows desktop).
+Apache-2.0 Android APK protector (packer CLI + native shell + Windows / macOS desktop).
 
 ### Highlights
 
@@ -20,7 +20,10 @@ Apache-2.0 Android APK protector (packer CLI + native shell + Windows desktop).
 |------|--------|
 | `XopProtector-Setup-{{VERSION}}.exe` | Windows installer (Inno) |
 | `XopProtector-{{VERSION}}-win-x64.zip` | Portable folder (`dist/XopProtector`) |
+| `XopProtector-{{VERSION}}-osx-arm64.zip` | Unsigned macOS `.app` (Actions: `release-mac.yml`) |
 | `protector-packer-{{VERSION}}.jar` | CLI packer only (needs JDK + shell-files) |
+
+> macOS builds are **unsigned** (no Apple Developer ID). First open: right-click → Open, or `xattr -cr XopProtector.app`.
 
 > Do **not** attach customer APKs, keystores, or internal logs.
 
@@ -32,14 +35,23 @@ gradlew.bat exportShellFiles
 powershell -ExecutionPolicy Bypass -File scripts\release-desktop.ps1 -SkipInstaller
 ```
 
-See [README.md](../README.md#快速开始) / [README.en.md](../README.en.md#quick-start).
+macOS (on a Mac, with jlink):
+
+```bash
+./scripts/release-desktop-mac.sh
+```
+
+Or use Actions workflow **Release macOS desktop** (`.github/workflows/release-mac.yml`).
+
+See [README.md](../README.md#快速开始) / [README.en.md](../README.en.md#quick-start) ·
+[macOS desktop](../README.en.md#macos-desktop-xoprotector).
 
 ### Compatibility
 
 | Item | Support |
 |------|---------|
-| Host | Windows 10+ (desktop); JDK 17+ (packer) |
-| Device ABI | `armeabi-v7a`, `arm64-v8a`, `x86`, `x86_64` |
+| Host | Windows 10+ / macOS 12+ (desktop); JDK 17+ (packer) |
+| Device ABI | `armeabi-v7a`, `arm64-v8a` (shell); packer may keep more ABIs from input |
 | minSdk | 24 |
 
 ### Security
@@ -52,6 +64,7 @@ Do not file public issues for bypass PoCs.
 ```
 SHA256  {{hash}}  XopProtector-Setup-{{VERSION}}.exe
 SHA256  {{hash}}  XopProtector-{{VERSION}}-win-x64.zip
+SHA256  {{hash}}  XopProtector-{{VERSION}}-osx-arm64.zip
 ```
 
 ### Full changelog

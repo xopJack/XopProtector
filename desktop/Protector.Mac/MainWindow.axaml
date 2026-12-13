@@ -1,0 +1,42 @@
+<Window xmlns="https://github.com/avaloniaui"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:views="using:Protector.Mac.Views"
+        x:Class="Protector.Mac.MainWindow"
+        Title="XopProtector"
+        Width="1180" Height="760"
+        MinWidth="960" MinHeight="620"
+        WindowStartupLocation="CenterScreen">
+  <Grid ColumnDefinitions="200,*">
+    <Border Grid.Column="0" Background="#12141A" BorderBrush="#2A2F3A" BorderThickness="0,0,1,0" Padding="10,16,10,12">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Bottom" Margin="6,12,6,4" Spacing="4">
+          <TextBlock x:Name="EngineStatusText" FontSize="11" Foreground="#8B93A7" TextWrapping="Wrap"/>
+          <TextBlock x:Name="EngineVerText" FontSize="10" Foreground="#5C6578" FontFamily="Consolas,Menlo,monospace"/>
+        </StackPanel>
+        <StackPanel Spacing="4">
+          <TextBlock Text="XopProtector" FontSize="15" FontWeight="SemiBold" Margin="8,0,8,12" Foreground="#E8ECF4"/>
+          <Button x:Name="NavHarden" Content="App protection" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                  Padding="12,10" Click="Nav_Click" Tag="harden"/>
+          <Button x:Name="NavHistory" Content="History" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                  Padding="12,10" Click="Nav_Click" Tag="history"/>
+          <Button x:Name="NavReports" Content="Reports" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                  Padding="12,10" Click="Nav_Click" Tag="reports"/>
+          <Button x:Name="NavSettings" Content="Settings" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                  Padding="12,10" Click="Nav_Click" Tag="settings"/>
+          <Button x:Name="NavContact" Content="Contact" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                  Padding="12,10" Click="Nav_Click" Tag="contact"/>
+          <Button Content="Hotfix ↗" HorizontalAlignment="Stretch" HorizontalContentAlignment="Left"
+                  Padding="12,10" Click="Hotfix_Click"/>
+        </StackPanel>
+      </DockPanel>
+    </Border>
+
+    <Panel Grid.Column="1">
+      <views:HardenView x:Name="PageHarden"/>
+      <views:HistoryView x:Name="PageHistory" IsVisible="False"/>
+      <views:ReportsView x:Name="PageReports" IsVisible="False"/>
+      <views:SettingsView x:Name="PageSettings" IsVisible="False"/>
+      <views:ContactView x:Name="PageContact" IsVisible="False"/>
+    </Panel>
+  </Grid>
+</Window>

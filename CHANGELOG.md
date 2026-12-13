@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+## 0.8.9
+
+- **Desktop shared Core:** extract `desktop/Protector.Core` (engine subprocess,
+  history, settings, ADB helpers). Windows WPF keeps DPAPI secrets; behavior
+  unchanged for existing `%AppData%\XopProtector` settings.
+- **macOS desktop (Avalonia):** new `desktop/Protector.Mac` UI (Harden / History /
+  Reports / Settings / Contact). Unsigned distribution only (no codesign /
+  notarization).
+- **Mac packaging:** `scripts/release-desktop-mac.sh` /
+  `scripts/release-desktop-mac.ps1` → `dist/XopProtector.app` +
+  `XopProtector-<ver>-osx-arm64.zip`.
+- **CI:** `.github/workflows/release-mac.yml` builds engine on Ubuntu, packages
+  on `macos-14`, uploads artifacts; tag `v*` / `mac-v*` attaches Release assets.
+- Desktop / installer / packer jar / native version **0.8.9**.
+
 ## 0.8.8
 
 - **x86 DefineClass hook:** skip Dobby `DefineClass` on all API levels for

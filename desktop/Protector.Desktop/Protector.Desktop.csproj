@@ -1,58 +1,33 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
-
-
   <PropertyGroup>
-
     <OutputType>WinExe</OutputType>
-
     <TargetFramework>net7.0-windows</TargetFramework>
-
     <Nullable>enable</Nullable>
-
     <ImplicitUsings>enable</ImplicitUsings>
-
     <UseWPF>true</UseWPF>
-
     <AssemblyName>XopProtector</AssemblyName>
-
     <RootNamespace>Protector.Desktop</RootNamespace>
-
     <ApplicationIcon>Assets\app.ico</ApplicationIcon>
-
     <Product>XopProtector</Product>
-
     <AssemblyTitle>XopProtector</AssemblyTitle>
-
     <Description>XopProtector — local Android APK protection</Description>
-
-    <Version>0.8.8</Version>
-
-    <FileVersion>0.8.8.0</FileVersion>
-
-    <InformationalVersion>0.8.8</InformationalVersion>
-
+    <Version>0.8.9</Version>
+    <FileVersion>0.8.9.0</FileVersion>
+    <InformationalVersion>0.8.9</InformationalVersion>
   </PropertyGroup>
 
-
-
   <ItemGroup>
-
     <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
-
   </ItemGroup>
-
-
 
   <ItemGroup>
-
-    <None Include="Assets\app.ico" />
-
-    <Resource Include="Assets\wechat-qrcode.jpg" />
-
+    <ProjectReference Include="..\Protector.Core\Protector.Core.csproj" />
   </ItemGroup>
 
-
+  <ItemGroup>
+    <None Include="Assets\app.ico" />
+    <Resource Include="Assets\wechat-qrcode.jpg" />
+  </ItemGroup>
 
 </Project>
-

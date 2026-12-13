@@ -3,12 +3,12 @@ using System.IO;
 using System.Text;
 using System.Text.RegularExpressions;
 
-namespace Protector.Desktop;
+namespace Protector.Core;
 
 /// <summary>
 /// Locates adb and lists/installs/launches on USB Android devices.
 /// </summary>
-internal static class AdbService
+public static class AdbService
 {
     public sealed class Device
     {
@@ -474,6 +474,8 @@ internal static class AdbService
         var user = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         roots.Add(Path.Combine(user, "AppData", "Local", "Android", "Sdk"));
         roots.Add(Path.Combine(user, "Android", "Sdk"));
+        // Typical Android Studio location on macOS.
+        roots.Add(Path.Combine(user, "Library", "Android", "sdk"));
 
         return roots;
     }

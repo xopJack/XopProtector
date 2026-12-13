@@ -1,0 +1,14 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Protector.Mac.Views.ReportsView">
+  <DockPanel Margin="20">
+    <TextBlock x:Name="TitleText" DockPanel.Dock="Top" FontSize="18" FontWeight="SemiBold" Margin="0,0,0,12"/>
+    <TextBlock x:Name="EmptyText" IsVisible="False" Foreground="#8B93A7"/>
+    <Grid ColumnDefinitions="280,*">
+      <ListBox x:Name="List" SelectionChanged="List_SelectionChanged"/>
+      <ScrollViewer Grid.Column="1" Margin="16,0,0,0">
+        <TextBlock x:Name="DetailText" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace" FontSize="12"/>
+      </ScrollViewer>
+    </Grid>
+  </DockPanel>
+</UserControl>

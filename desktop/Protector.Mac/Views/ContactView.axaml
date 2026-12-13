@@ -1,0 +1,9 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Protector.Mac.Views.ContactView">
+  <StackPanel Margin="24" Spacing="16" MaxWidth="560">
+    <TextBlock x:Name="TitleText" FontSize="18" FontWeight="SemiBold"/>
+    <TextBlock x:Name="BodyText" TextWrapping="Wrap" LineHeight="22"/>
+    <Button x:Name="HotfixBtn" Content="Hotfix" HorizontalAlignment="Left" Click="Hotfix_Click"/>
+  </StackPanel>
+</UserControl>

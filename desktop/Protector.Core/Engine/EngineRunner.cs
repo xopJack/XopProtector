@@ -3,7 +3,7 @@ using System.IO;
 using System.Text;
 using System.Text.Json;
 
-namespace Protector.Desktop;
+namespace Protector.Core;
 
 /// <summary>
 /// Resolves packer jar, shell-files, and java.exe for the subprocess engine.
@@ -135,7 +135,11 @@ public sealed class EnginePaths
         var path = Environment.GetEnvironmentVariable("PATH") ?? "";
         foreach (var part in path.Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries))
         {
-            var j = Path.Combine(part.Trim(), "java.exe");
+            var dir = part.Trim();
+            var j = Path.Combine(dir, "java.exe");
+            if (File.Exists(j))
+                return j;
+            j = Path.Combine(dir, "java");
             if (File.Exists(j))
                 return j;
         }

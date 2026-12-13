@@ -1,0 +1,28 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Protector.Mac.Views.SettingsView">
+  <ScrollViewer Margin="20">
+    <StackPanel Spacing="16" MaxWidth="640">
+      <TextBlock x:Name="TitleText" FontSize="18" FontWeight="SemiBold"/>
+
+      <TextBlock x:Name="ThemeLabel" FontWeight="SemiBold"/>
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <Button x:Name="ThemeDarkBtn" Click="ThemeDark_Click"/>
+        <Button x:Name="ThemeLightBtn" Click="ThemeLight_Click"/>
+      </StackPanel>
+
+      <TextBlock x:Name="LangLabel" FontWeight="SemiBold"/>
+      <StackPanel Orientation="Horizontal" Spacing="8">
+        <Button x:Name="LangSystemBtn" Click="LangSystem_Click"/>
+        <Button x:Name="LangEnBtn" Click="LangEn_Click"/>
+        <Button x:Name="LangZhBtn" Click="LangZh_Click"/>
+      </StackPanel>
+      <TextBlock x:Name="RestartHint" Foreground="#8B93A7" FontSize="12"/>
+
+      <TextBlock x:Name="AboutLabel" FontWeight="SemiBold" Margin="0,12,0,0"/>
+      <TextBlock x:Name="JarPathText" FontSize="12" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace"/>
+      <TextBlock x:Name="ShellPathText" FontSize="12" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace"/>
+      <TextBlock x:Name="JavaPathText" FontSize="12" TextWrapping="Wrap" FontFamily="Consolas,Menlo,monospace"/>
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

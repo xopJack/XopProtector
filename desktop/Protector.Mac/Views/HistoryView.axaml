@@ -1,0 +1,12 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Protector.Mac.Views.HistoryView">
+  <DockPanel Margin="20">
+    <StackPanel DockPanel.Dock="Top" Orientation="Horizontal" Spacing="12" Margin="0,0,0,12">
+      <TextBlock x:Name="TitleText" FontSize="18" FontWeight="SemiBold" VerticalAlignment="Center"/>
+      <Button x:Name="ClearBtn" Click="Clear_Click"/>
+    </StackPanel>
+    <TextBlock x:Name="EmptyText" IsVisible="False" Foreground="#8B93A7"/>
+    <ListBox x:Name="List" DoubleTapped="List_DoubleTapped"/>
+  </DockPanel>
+</UserControl>

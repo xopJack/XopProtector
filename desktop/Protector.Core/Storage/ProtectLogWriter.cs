@@ -1,10 +1,9 @@
-using System.IO;
 using System.Text;
 
-namespace Protector.Desktop;
+namespace Protector.Core;
 
 /// <summary>
-/// Writes protect job console logs under %AppData%\XopProtector\logs\
+/// Writes protect job console logs under the app data logs directory
 /// and optionally mirrors under {@code <outputDir>/Log/}.
 /// </summary>
 public sealed class ProtectLogWriter : IDisposable

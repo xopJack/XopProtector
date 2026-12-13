@@ -2,12 +2,12 @@ using System.IO;
 using System.IO.Compression;
 using System.Text;
 
-namespace Protector.Desktop;
+namespace Protector.Core;
 
 /// <summary>
 /// Reads applicationId / manifest package from an APK without requiring aapt.
 /// </summary>
-internal static class ApkPackageName
+public static class ApkPackageName
 {
     private const int ResXmlType = 0x0003;
     private const int ResStringPoolType = 0x0001;

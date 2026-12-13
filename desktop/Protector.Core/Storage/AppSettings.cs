@@ -1,13 +1,10 @@
-using System.IO;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
-namespace Protector.Desktop;
+namespace Protector.Core;
 
 /// <summary>
-/// Persists UI preferences under %AppData%\XopProtector\settings.json.
-/// Passwords are DPAPI-protected (CurrentUser).
+/// Persists UI preferences under the app data settings.json.
+/// Passwords are protected via <see cref="SecretProtection.Current"/> (DPAPI on Windows).
 /// </summary>
 public static class AppSettings
 {
@@ -30,9 +27,9 @@ public static class AppSettings
         public bool SignCustom { get; set; }
         public string Keystore { get; set; } = "";
         public string Alias { get; set; } = "";
-        /// <summary>DPAPI blob (Base64), not plaintext.</summary>
+        /// <summary>Protected blob (Base64), not plaintext.</summary>
         public string? StorePassProtected { get; set; }
-        /// <summary>DPAPI blob (Base64); empty means same as store pass.</summary>
+        /// <summary>Protected blob (Base64); empty means same as store pass.</summary>
         public string? KeyPassProtected { get; set; }
     }
 
@@ -59,7 +56,7 @@ public static class AppSettings
         {
             try
             {
-                var dir = System.IO.Path.GetDirectoryName(SettingsFile);
+                var dir = Path.GetDirectoryName(SettingsFile);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 File.WriteAllText(SettingsFile, JsonSerializer.Serialize(data, JsonOpts));
             }
@@ -78,7 +75,7 @@ public static class AppSettings
             mutate(data);
             try
             {
-                var dir = System.IO.Path.GetDirectoryName(SettingsFile);
+                var dir = Path.GetDirectoryName(SettingsFile);
                 if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
                 File.WriteAllText(SettingsFile, JsonSerializer.Serialize(data, JsonOpts));
             }
@@ -108,9 +105,7 @@ public static class AppSettings
         if (string.IsNullOrEmpty(plain)) return "";
         try
         {
-            var bytes = Encoding.UTF8.GetBytes(plain);
-            var enc = ProtectedData.Protect(bytes, optionalEntropy: null, DataProtectionScope.CurrentUser);
-            return Convert.ToBase64String(enc);
+            return SecretProtection.Current.Protect(plain);
         }
         catch
         {
@@ -123,9 +118,7 @@ public static class AppSettings
         if (string.IsNullOrWhiteSpace(protectedB64)) return "";
         try
         {
-            var enc = Convert.FromBase64String(protectedB64);
-            var bytes = ProtectedData.Unprotect(enc, optionalEntropy: null, DataProtectionScope.CurrentUser);
-            return Encoding.UTF8.GetString(bytes);
+            return SecretProtection.Current.Unprotect(protectedB64);
         }
         catch
         {

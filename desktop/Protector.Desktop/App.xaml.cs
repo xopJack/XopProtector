@@ -18,6 +18,7 @@ public partial class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         HoldSetupDetectMutex();
+        SecretProtection.Current = new DpapiSecretProtector();
         AppDataPaths.EnsureReady();
         LocalizationService.Initialize();
         base.OnStartup(e);

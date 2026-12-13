@@ -1,12 +1,12 @@
-using System.IO;
-
-namespace Protector.Desktop;
+namespace Protector.Core;
 
 /// <summary>
-/// %AppData%\XopProtector — settings, history, logs.
+/// Application data root for settings, history, logs.
+/// On Windows: %AppData%\XopProtector.
+/// On macOS: ~/Library/Application Support/XopProtector (.NET ApplicationData mapping).
 /// One-time migrate from legacy %AppData%\XOP Protector or AppShield when present.
 /// </summary>
-internal static class AppDataPaths
+public static class AppDataPaths
 {
     public const string DirName = "XopProtector";
     public const string LegacyDirName = "XOP Protector";

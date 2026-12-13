@@ -1,0 +1,197 @@
+# Build unsigned macOS desktop zip (Avalonia + packer engine).
+# Triggers: manual dispatch, or push tag matching v* / mac-v*
+#
+# Artifacts:
+#   XopProtector-<ver>-osx-arm64.zip  (unsigned; Gatekeeper: right-click Open / xattr -cr)
+#
+# Does NOT build or upload Windows packages (release-desktop.ps1 stays local/separate).
+
+name: Release macOS desktop
+
+on:
+  workflow_dispatch:
+    inputs:
+      runtime:
+        description: "dotnet RID"
+        required: true
+        default: osx-arm64
+        type: choice
+        options:
+          - osx-arm64
+          - osx-x64
+  push:
+    tags:
+      - "v*"
+      - "mac-v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-mac-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  JAVA_VERSION: "17"
+
+jobs:
+  engine:
+    name: Build packer engine
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android packages
+        run: |
+          set -euo pipefail
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install \
+            "platforms;android-34" \
+            "build-tools;34.0.0" \
+            "ndk;26.1.10909125" \
+            "cmake;3.22.1"
+          # AGP resolves NDK via side-by-side; export for CMake.
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
+          echo "ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/26.1.10909125" >> "$GITHUB_ENV"
+          # exportShellFiles / AGP also read local.properties sdk.dir
+          printf 'sdk.dir=%s\n' "$ANDROID_HOME" > local.properties
+
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-engine-${{ runner.os }}-${{ hashFiles('**/gradle-wrapper.properties', '**/build.gradle.kts', '**/settings.gradle.kts') }}
+          restore-keys: |
+            gradle-engine-${{ runner.os }}-
+
+      - name: Packer jar + exportShellFiles
+        run: |
+          chmod +x gradlew
+          ./gradlew :packer:jar exportShellFiles --no-daemon
+
+      - name: Ensure shell-files present
+        run: |
+          test -f executable/shell-files/dex/classes.dex
+          test -d executable/shell-files/libs
+
+      - name: Stage engine folder
+        run: |
+          mkdir -p engine-out
+          JAR=$(ls -t packer/build/libs/protector-packer-*.jar | head -1)
+          cp -f "$JAR" engine-out/protector-packer.jar
+          cp -a executable/shell-files engine-out/shell-files
+          ls -la engine-out
+          du -sh engine-out
+
+      - name: Upload engine artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: protector-engine
+          path: engine-out
+          if-no-files-found: error
+          retention-days: 14
+
+  mac:
+    name: Package macOS app
+    needs: engine
+    runs-on: macos-14
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve runtime RID
+        id: rid
+        run: |
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "runtime=${{ inputs.runtime }}" >> "$GITHUB_OUTPUT"
+          else
+            echo "runtime=osx-arm64" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Read app version
+        id: ver
+        run: |
+          V=$(grep -oE '<Version>[^<]+' desktop/Protector.Mac/Protector.Mac.csproj | head -1 | cut -d'>' -f2)
+          echo "version=${V:-0.0.0}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up .NET 7
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "7.0.x"
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }} (jlink)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Download engine artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: protector-engine
+          path: engine-in
+
+      - name: Place engine for script reuse
+        run: |
+          mkdir -p executable
+          rm -rf executable/shell-files
+          cp -a engine-in/shell-files executable/shell-files
+          mkdir -p packer/build/libs
+          cp -f engine-in/protector-packer.jar "packer/build/libs/protector-packer-${{ steps.ver.outputs.version }}.jar"
+          test -f executable/shell-files/dex/classes.dex
+
+      - name: Publish Avalonia + assemble .app + jlink + zip
+        run: |
+          chmod +x scripts/release-desktop-mac.sh
+          ./scripts/release-desktop-mac.sh \
+            --skip-native-shell \
+            --runtime "${{ steps.rid.outputs.runtime }}" \
+            --configuration Release
+
+      - name: Upload zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XopProtector-mac-${{ steps.rid.outputs.runtime }}
+          path: dist/XopProtector-*-${{ steps.rid.outputs.runtime }}.zip
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Checksums
+        run: |
+          shasum -a 256 dist/XopProtector-*-${{ steps.rid.outputs.runtime }}.zip | tee dist/SHA256SUMS-mac.txt
+
+      - name: Upload checksums artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: XopProtector-mac-checksums
+          path: dist/SHA256SUMS-mac.txt
+          retention-days: 30
+
+      - name: Attach to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/XopProtector-*-${{ steps.rid.outputs.runtime }}.zip
+            dist/SHA256SUMS-mac.txt
+          generate_release_notes: true
+          draft: false
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

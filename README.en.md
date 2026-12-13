@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [中文说明](README.md)
 
-Monorepo for an Android APK protector: build-time packer (JVM + Windows desktop) and
+Monorepo for an Android APK protector: build-time packer (JVM + Windows / macOS desktop) and
 on-device native shell (`libprotector.so`) with DEX encryption, dual VMP, SO protect, and RASP.
 
 > **Disclaimer:** Use only to protect software you are authorized to distribute.
@@ -14,15 +14,23 @@ For faster support, add WeChat (V): <span style="color:#000000">wnchjy168</span>
 
 ## Quick start
 
-### Try the Windows desktop build first (recommended)
+### Try a desktop build first (recommended)
 
-If you only want to use the tool, download the latest Windows package from
-**[Releases](https://github.com/xopJack/XopProtector/releases)**
-(e.g. `XopProtector-*-win-x64.zip` or the Setup installer):
+If you only want to use the tool, download from
+**[Releases](https://github.com/xopJack/XopProtector/releases)**:
 
-1. Download, extract, then run `XopProtector.exe`
+| Platform | Artifact | Notes |
+|----------|----------|--------|
+| Windows | `XopProtector-*-win-x64.zip` or Setup | Extract and run `XopProtector.exe` |
+| macOS (Apple Silicon) | `XopProtector-*-osx-arm64.zip` | Extract `XopProtector.app` (**unsigned**) |
 
 The desktop build ships with the packer engine; no Android SDK / NDK / .NET setup is required.
+
+**Unsigned macOS:** if Gatekeeper blocks the app, right-click → **Open**, or run:
+
+```bash
+xattr -cr XopProtector.app
+```
 
 Build from source only if you need to modify the code or contribute — see below.
 
@@ -43,7 +51,7 @@ You may skip editing the file and use `ANDROID_HOME` / `ANDROID_SDK_ROOT` instea
 |------|---------|
 | JDK 17+ | Packer jar / Gradle |
 | Android SDK + NDK | `:native`, `:demo`, `exportShellFiles` |
-| .NET SDK 7+ (optional) | Windows desktop UI |
+| .NET SDK 7+ (optional) | Windows WPF / macOS Avalonia desktop UI |
 
 Set `ANDROID_HOME` or `ANDROID_SDK_ROOT` (or edit `local.properties` as above). On Windows, prefer `gradlew.bat`.
 
@@ -70,30 +78,53 @@ java -jar packer\build\libs\protector-packer-*.jar app.apk -o out.apk ^
   --shell-dir executable\shell-files
 ```
 
-### 3) Windows desktop (optional)
+### 3) Desktop UI (optional)
+
+Shared engine glue lives in `desktop/Protector.Core`. Windows and macOS UIs are separate projects.
+
+**Windows (WPF)**
 
 ```bat
 cd desktop
 dotnet run --project Protector.Desktop
 ```
 
-Portable release folder + optional installer:
-
 ```bat
 powershell -ExecutionPolicy Bypass -File scripts\release-desktop.ps1
 ```
 
-More detail: [Windows desktop](#windows-desktop-xoprotector) · [CONTRIBUTING.md](CONTRIBUTING.md)
+**macOS (Avalonia; UI can also be developed on Windows)**
+
+```bat
+cd desktop
+dotnet run --project Protector.Mac
+```
+
+```bat
+powershell -ExecutionPolicy Bypass -File scripts\release-desktop-mac.ps1 -SkipJlink
+```
+
+On a Mac (full package including jlink JRE):
+
+```bash
+./scripts/release-desktop-mac.sh
+```
+
+CI: [`.github/workflows/release-mac.yml`](.github/workflows/release-mac.yml) (`workflow_dispatch` or tags `v*` / `mac-v*`).
+
+More detail: [Windows desktop](#windows-desktop-xoprotector) · [macOS desktop](#macos-desktop-xoprotector) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
 ## Modules
 - `:native` — C++ runtime (hook/patch/PVM2 interpret) + thin Java shell (`ProxyApplication`)
 - `:demo` — sample app + `libdemo_biz.so` for `--protect-so` smoke
 - `:packer` — JVM packer library + CLI jar (build-time; **not** an Android AAR)
-- `desktop/` — Windows WPF UI that runs the packer as a **subprocess**
+- `desktop/Protector.Core` — cross-platform packer subprocess client, history, settings, ADB helpers
+- `desktop/Protector.Desktop` — Windows WPF UI
+- `desktop/Protector.Mac` — macOS Avalonia UI
 
 | Layer | Runs on | Role |
 |-------|---------|------|
-| Packer / Desktop | Windows / CI (JVM + .NET) | Protect an APK before release |
+| Packer / Desktop | Windows / macOS / CI (JVM + .NET) | Protect an APK before release |
 | Native shell | Android device (inside protected APK) | Decrypt / restore / interpret / RASP |
 
 ## License
@@ -248,6 +279,78 @@ Installer defaults:
 - Bundled `engine\` (JRE + packer + shell); end users do not need a system JDK
 
 See also `installer\README.md`.
+
+## macOS desktop (XopProtector)
+
+Avalonia client (`desktop/Protector.Mac`) that drives the same packer engine as the Windows app
+via `Protector.Core` (subprocess + NDJSON progress). Releases are **unsigned** (no Apple Developer
+ID / notarization) so distribution stays free.
+
+UI languages: English and Simplified Chinese (Settings). Themes: Dark / Light.
+Preferences: `~/Library/Application Support/XopProtector/settings.json` (same logical layout as Windows AppData; passwords use a local AES key file, not DPAPI).
+
+### Prerequisites (build from source)
+
+| Dependency | Purpose |
+|------------|---------|
+| [.NET SDK 7+](https://dotnet.microsoft.com/download) | Build / publish Avalonia app |
+| JDK 17+ (`JAVA_HOME`, with `jlink`) | Packer jar + optional bundled runtime |
+| Android NDK (via Gradle) | Native shell (`exportShellFiles`) |
+
+### Development
+
+```bat
+gradlew.bat :packer:jar
+gradlew.bat exportShellFiles
+cd desktop
+dotnet run --project Protector.Mac
+```
+
+Engine resolution order (same as Windows):
+
+1. `PROTECTOR_ENGINE_HOME`
+2. `engine/` next to the app binary (`XopProtector.app/Contents/MacOS/engine/` in release builds)
+3. Repository `packer/build/libs` + `executable/shell-files` (requires `java` on `PATH`)
+
+### Build unsigned `.app` zip
+
+**On macOS (recommended — can jlink a native JRE):**
+
+```bash
+./scripts/release-desktop-mac.sh
+# optional: --skip-native-shell  --skip-jlink  --runtime osx-x64
+```
+
+**From Windows (cross-publish UI; jlink for macOS is skipped):**
+
+```bat
+powershell -ExecutionPolicy Bypass -File scripts\release-desktop-mac.ps1 -SkipJlink
+```
+
+**Output**
+
+```
+dist/XopProtector.app/
+  Contents/Info.plist
+  Contents/MacOS/XopProtector
+  Contents/MacOS/engine/
+    runtime/                 # jlink JRE when built on macOS without --skip-jlink
+    protector-packer.jar
+    shell-files/
+dist/XopProtector-<ver>-osx-arm64.zip
+```
+
+### GitHub Actions
+
+Workflow: [`.github/workflows/release-mac.yml`](.github/workflows/release-mac.yml)
+
+| Trigger | Result |
+|---------|--------|
+| Actions → **Release macOS desktop** → Run workflow | Artifacts: `XopProtector-mac-osx-arm64` (+ checksums) |
+| Push tag `v*` or `mac-v*` | Same zip attached to the GitHub Release |
+
+Jobs: Ubuntu builds packer + `exportShellFiles`; `macos-14` publishes Avalonia, runs jlink, zips.
+Windows desktop packaging remains `scripts/release-desktop.ps1` (not this workflow).
 
 ## `--true-vmp-prefix` (Phase 4)
 - Phase 3 ISA + parsed-image cache; demo covers invoke/field/array/catch + `soProbe` → protected SO.

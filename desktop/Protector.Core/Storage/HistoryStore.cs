@@ -1,7 +1,6 @@
-using System.IO;
 using System.Text.Json;
 
-namespace Protector.Desktop;
+namespace Protector.Core;
 
 public sealed class HistoryRecord
 {

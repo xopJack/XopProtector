@@ -5,6 +5,10 @@ VisualStudioVersion = 17.0.31903.59
 MinimumVisualStudioVersion = 10.0.40219.1
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Protector.Desktop", "Protector.Desktop\Protector.Desktop.csproj", "{9EE8C553-E37F-4989-9FD3-FD8D522BFFA1}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Protector.Core", "Protector.Core\Protector.Core.csproj", "{929E68DD-14F7-48F1-80B6-EE25CEC0D0A5}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Protector.Mac", "Protector.Mac\Protector.Mac.csproj", "{7C952AD1-FC51-4DE8-A7D2-0BC316CE9002}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -18,5 +22,13 @@ Global
 		{9EE8C553-E37F-4989-9FD3-FD8D522BFFA1}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{9EE8C553-E37F-4989-9FD3-FD8D522BFFA1}.Release|Any CPU.ActiveCfg = Release|Any CPU
 		{9EE8C553-E37F-4989-9FD3-FD8D522BFFA1}.Release|Any CPU.Build.0 = Release|Any CPU
+		{929E68DD-14F7-48F1-80B6-EE25CEC0D0A5}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{929E68DD-14F7-48F1-80B6-EE25CEC0D0A5}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{929E68DD-14F7-48F1-80B6-EE25CEC0D0A5}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{929E68DD-14F7-48F1-80B6-EE25CEC0D0A5}.Release|Any CPU.Build.0 = Release|Any CPU
+		{7C952AD1-FC51-4DE8-A7D2-0BC316CE9002}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{7C952AD1-FC51-4DE8-A7D2-0BC316CE9002}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{7C952AD1-FC51-4DE8-A7D2-0BC316CE9002}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{7C952AD1-FC51-4DE8-A7D2-0BC316CE9002}.Release|Any CPU.Build.0 = Release|Any CPU
 	EndGlobalSection
 EndGlobal

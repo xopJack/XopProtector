@@ -1,0 +1,117 @@
+<UserControl xmlns="https://github.com/avaloniaui"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+             x:Class="Protector.Mac.Views.HardenView"
+             DragDrop.AllowDrop="True">
+  <Grid ColumnDefinitions="460,*">
+    <Border Grid.Column="0" BorderBrush="#2A2F3A" BorderThickness="0,0,1,0" Padding="20">
+      <DockPanel>
+        <StackPanel DockPanel.Dock="Bottom" Orientation="Horizontal" Spacing="8" Margin="0,12,0,0">
+          <Button x:Name="CancelBtn" IsVisible="False" Click="Cancel_Click" MinWidth="100"/>
+          <Button x:Name="ProtectBtn" Click="Protect_Click" MinWidth="140" IsEnabled="False"/>
+          <Button x:Name="OpenDirBtn" IsVisible="False" Click="OpenDir_Click" MinWidth="100"/>
+          <Button x:Name="ResetBtn" IsVisible="False" Click="Reset_Click" MinWidth="100"/>
+        </StackPanel>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+          <StackPanel Spacing="12">
+            <TextBlock x:Name="TitleStep1" FontSize="16" FontWeight="SemiBold"/>
+            <Border x:Name="DropZone" CornerRadius="8" BorderThickness="1.5" BorderBrush="#3A4150"
+                    Background="#1A1D24" Padding="20,18" Cursor="Hand"
+                    PointerPressed="DropZone_PointerPressed">
+              <StackPanel HorizontalAlignment="Center" Spacing="4">
+                <TextBlock x:Name="DropHintText" HorizontalAlignment="Center" FontSize="13"/>
+                <TextBlock x:Name="DropSubText" HorizontalAlignment="Center" FontSize="11" Foreground="#8B93A7"/>
+              </StackPanel>
+            </Border>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <Button x:Name="PickApkBtn" Click="PickApk_Click"/>
+              <Button x:Name="ClearApkBtn" Click="ClearApk_Click" IsVisible="False"/>
+              <TextBlock x:Name="ApkNameText" VerticalAlignment="Center" TextWrapping="Wrap" MaxWidth="240"/>
+            </StackPanel>
+            <TextBlock x:Name="ApkMetaText" FontSize="11" Foreground="#8B93A7" FontFamily="Consolas,Menlo,monospace"/>
+
+            <TextBlock x:Name="TitleStep2" FontSize="16" FontWeight="SemiBold" Margin="0,6,0,0"/>
+            <TextBlock x:Name="LabelProfile"/>
+            <ComboBox x:Name="ProfileBox" SelectedIndex="1" SelectionChanged="ProfileBox_SelectionChanged">
+              <ComboBoxItem Tag="perf" Content="perf"/>
+              <ComboBoxItem Tag="balanced" Content="balanced"/>
+              <ComboBoxItem Tag="aggressive" Content="aggressive"/>
+              <ComboBoxItem Tag="max" Content="max"/>
+              <ComboBoxItem Tag="industry" Content="industry"/>
+            </ComboBox>
+            <CheckBox x:Name="ProtectSoBox" IsChecked="True"/>
+            <TextBlock x:Name="LabelSoMode"/>
+            <ComboBox x:Name="SoModeBox" SelectedIndex="0">
+              <ComboBoxItem Tag="safe" Content="safe"/>
+              <ComboBoxItem Tag="aggressive" Content="aggressive"/>
+              <ComboBoxItem Tag="max" Content="max"/>
+            </ComboBox>
+            <TextBlock x:Name="LabelSoBudget"/>
+            <ComboBox x:Name="SoBudgetBox" SelectedIndex="0" SelectionChanged="SoBudget_SelectionChanged">
+              <ComboBoxItem Tag="default" Content="Default"/>
+              <ComboBoxItem Tag="8:4" Content="8 / 4 MB"/>
+              <ComboBoxItem Tag="12:8" Content="12 / 8 MB"/>
+              <ComboBoxItem Tag="24:12" Content="24 / 12 MB"/>
+              <ComboBoxItem Tag="48:24" Content="48 / 24 MB"/>
+            </ComboBox>
+            <CheckBox x:Name="PaymentAutoVmpBox" IsChecked="True"/>
+            <CheckBox x:Name="IndustryAutoVmpBox" IsChecked="False"/>
+
+            <TextBlock x:Name="TitleStep3" FontSize="16" FontWeight="SemiBold" Margin="0,6,0,0"/>
+            <StackPanel Orientation="Horizontal" Spacing="12">
+              <RadioButton x:Name="SignNoneRadio" GroupName="Sign" IsChecked="True" Checked="SignMode_Changed"/>
+              <RadioButton x:Name="SignCustomRadio" GroupName="Sign" Checked="SignMode_Changed"/>
+            </StackPanel>
+            <StackPanel x:Name="SignPanel" IsVisible="False" Spacing="8">
+              <StackPanel Orientation="Horizontal" Spacing="8">
+                <TextBox x:Name="KeystoreBox" Width="260"/>
+                <Button x:Name="BrowseKsBtn" Content="…" Click="BrowseKeystore_Click"/>
+              </StackPanel>
+              <TextBox x:Name="AliasBox"/>
+              <TextBox x:Name="StorePassBox" PasswordChar="•"/>
+              <TextBox x:Name="KeyPassBox" PasswordChar="•"/>
+            </StackPanel>
+
+            <TextBlock x:Name="TitleStep4" FontSize="16" FontWeight="SemiBold" Margin="0,6,0,0"/>
+            <StackPanel Orientation="Horizontal" Spacing="8">
+              <TextBox x:Name="OutputBox" Width="280"/>
+              <Button Content="…" Click="BrowseOutput_Click"/>
+            </StackPanel>
+            <TextBox x:Name="ChannelBox"/>
+
+            <Expander x:Name="AdvExpander" Margin="0,4,0,0">
+              <StackPanel Spacing="8" Margin="0,8,0,0">
+                <TextBox x:Name="HollowBox" AcceptsReturn="True" Height="56" TextWrapping="Wrap"/>
+                <TextBox x:Name="Vmp1Box" AcceptsReturn="True" Height="56" TextWrapping="Wrap"/>
+                <TextBox x:Name="TrueVmpBox" AcceptsReturn="True" Height="56" TextWrapping="Wrap"/>
+              </StackPanel>
+            </Expander>
+
+            <Border x:Name="DonePanel" IsVisible="False" Margin="0,8,0,0" Padding="12"
+                    Background="#152018" BorderBrush="#2F5" BorderThickness="1" CornerRadius="8">
+              <StackPanel Spacing="8">
+                <TextBlock x:Name="DoneFileText" FontWeight="SemiBold" TextWrapping="Wrap"/>
+                <ComboBox x:Name="DeviceBox" IsVisible="False"/>
+                <StackPanel Orientation="Horizontal" Spacing="8">
+                  <Button x:Name="RefreshDevBtn" IsVisible="False" Click="RefreshDevices_Click"/>
+                  <Button x:Name="InstallBtn" IsVisible="False" Click="InstallTest_Click"/>
+                </StackPanel>
+              </StackPanel>
+            </Border>
+          </StackPanel>
+        </ScrollViewer>
+      </DockPanel>
+    </Border>
+
+    <DockPanel Grid.Column="1" Margin="16">
+      <StackPanel DockPanel.Dock="Top" Spacing="8" Margin="0,0,0,12">
+        <TextBlock x:Name="PhaseTitle" FontSize="18" FontWeight="SemiBold" Text="—"/>
+        <ProgressBar x:Name="ProgressBar" Minimum="0" Maximum="100" Height="8"/>
+        <TextBlock x:Name="PercentText" FontSize="12" Foreground="#8B93A7"/>
+      </StackPanel>
+      <TextBlock DockPanel.Dock="Top" x:Name="LogLabel" Margin="0,0,0,6"/>
+      <TextBox x:Name="LogBox" IsReadOnly="True" AcceptsReturn="True" TextWrapping="Wrap"
+               FontFamily="Consolas,Menlo,monospace" FontSize="12"/>
+    </DockPanel>
+  </Grid>
+</UserControl>
