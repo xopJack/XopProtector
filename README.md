@@ -3,7 +3,7 @@
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 [English](README.en.md)
 
-Android APK 加固 monorepo：构建期打包引擎（JVM CLI + Windows / macOS 桌面端）与设备端原生壳
+Android APK 加固工具（DEX 加密 + 壳保护 + 反调试）， monorepo：构建期打包引擎（JVM CLI + Windows / macOS 桌面端）与设备端原生壳
 （`libprotector.so`），提供 DEX 加密、双 VMP、SO 保护与 RASP。
 
 > **免责声明：** 请仅用于保护您有权分发的软件，禁止用于隐藏恶意软件。
