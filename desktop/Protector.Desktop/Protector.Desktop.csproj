@@ -12,9 +12,9 @@
     <Product>XopProtector</Product>
     <AssemblyTitle>XopProtector</AssemblyTitle>
     <Description>XopProtector — local Android APK protection</Description>
-    <Version>0.8.9</Version>
-    <FileVersion>0.8.9.0</FileVersion>
-    <InformationalVersion>0.8.9</InformationalVersion>
+    <Version>0.9.0</Version>
+    <FileVersion>0.9.0.0</FileVersion>
+    <InformationalVersion>0.9.0</InformationalVersion>
   </PropertyGroup>
 
   <ItemGroup>

@@ -6,6 +6,7 @@
 #include "risk/risk.h"
 #include "runtime/engine.h"
 #include "so/business_so.h"
+#include "hook/hooks.h"
 #include "vm/pvm2_interp.h"
 #include "crypto/assets_crypt.h"
 #include "report/threat_report.h"
@@ -81,6 +82,10 @@ static void native_install_business_so_hooks(JNIEnv*, jclass) {
     protector::so::install_business_so_hooks();
 }
 
+static jboolean native_is_native_bridge_runtime(JNIEnv*, jclass) {
+    return protector::hook::is_native_bridge_runtime() ? JNI_TRUE : JNI_FALSE;
+}
+
 static void native_report_threat(JNIEnv* env, jclass, jstring reason) {
     // Soft path for Java NetGuard: always record; may mark degraded; never
     // Block-crash here (proxy/VPN false positives must not kill the process).
@@ -135,6 +140,8 @@ static JNINativeMethod g_methods[] = {
         {"heartbeat", "(Landroid/app/Application;)V", (void*)native_heartbeat},
         {"isEnvironmentDegraded", "()Z",
          (void*)protector::runtime::environment_degraded},
+        {"isNativeBridgeRuntime", "()Z",
+         (void*)native_is_native_bridge_runtime},
         {"drainThreatReports", "()Ljava/lang/String;",
          (void*)protector::runtime::drain_threat_reports},
         {"ensureBusinessSo", "(Ljava/lang/String;)V",

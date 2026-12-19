@@ -9,7 +9,7 @@
     <AssemblyName>XopProtector</AssemblyName>
     <RootNamespace>Protector.Mac</RootNamespace>
     <Product>XopProtector</Product>
-    <Version>0.8.9</Version>
+    <Version>0.9.0</Version>
     <RuntimeIdentifiers>osx-arm64;osx-x64</RuntimeIdentifiers>
     <ApplicationIcon Condition="Exists('Assets/app.ico')">Assets/app.ico</ApplicationIcon>
   </PropertyGroup>

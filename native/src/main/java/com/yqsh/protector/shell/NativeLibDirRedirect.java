@@ -86,13 +86,18 @@ final class NativeLibDirRedirect {
      */
     static File apply(ApplicationInfo ai, File protectorDir) {
         if (ai == null || protectorDir == null) return null;
-        // targetSdk>=29: code_cache so_plain is not executable. Helper-first
-        // ClassLoader would load non-exec plaintext (HeYuan SIGSEGV 0x1e0).
+        // targetSdk>=29: code_cache so_plain is not executable on real devices.
         // Keep packaged extract; native L2e mmap decrypts .text.
-        if (ai.targetSdkVersion >= 29) {
+        // Native-bridge (Houdini) cannot Dobby-hook the host linker — force
+        // helper-first so_plain so loadLibrary never maps packaged ciphertext.
+        // Real devices: isNativeBridgeRuntime() is false → unchanged.
+        if (ai.targetSdkVersion >= 29 && !JniBridge.isNativeBridgeRuntime()) {
             Log.i(TAG, "skip helper ClassLoader patch (targetSdk="
                     + ai.targetSdkVersion + " exec-blocked; L2e extract)");
             return null;
+        }
+        if (ai.targetSdkVersion >= 29) {
+            Log.i(TAG, "native-bridge: helper-first so_plain (no L2e hooks)");
         }
         File plain = resolveLibDir(protectorDir);
         if (plain == null) {

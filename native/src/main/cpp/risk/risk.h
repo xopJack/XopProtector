@@ -107,7 +107,10 @@ void crash_on_risk();
 
 void record_java_heartbeat();
 
-/** After {@code init_app}: first legal ping required, then 15 s keepalive. */
+/**
+ * After {@code init_app}: first legal ping required (90 s), then 15 s keepalive
+ * with consecutive overdue-check grace (avoids cached-app freeze false positives).
+ */
 void arm_java_heartbeat();
 
 } // namespace protector::risk

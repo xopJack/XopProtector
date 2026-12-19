@@ -55,6 +55,12 @@ public final class JniBridge {
     public static native boolean isEnvironmentDegraded();
 
     /**
+     * True when this ARM/ARM64 shell is running under Houdini / NDK translation
+     * (x86_64 emulator). Real devices return false.
+     */
+    public static native boolean isNativeBridgeRuntime();
+
+    /**
      * Drain pending threat events as a JSON array
      * (e.g. [{"ts":...,"reason":"frida_port","rasp_action":2}, ...]).
      * Cleared after read. Also mirrored to {@code threats.log} under the

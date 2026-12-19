@@ -26,8 +26,53 @@
 
 #include <atomic>
 #include <android/log.h>
+#include <sys/system_properties.h>
 
 namespace protector::hook {
+
+/**
+ * True when this ARM/ARM64 shell SO is running under a native bridge
+ * (Houdini / NDK translation on x86_64 emulators such as Nox).
+ * Native x86/x86_64 shells return false (existing compile-time skips apply).
+ * Real arm64 devices do not map houdini — full ART hook path unchanged.
+ */
+bool is_native_bridge_runtime() {
+#if !defined(__aarch64__) && !defined(__arm__)
+    return false;
+#else
+    static std::atomic_int cached{-1};
+    int v = cached.load(std::memory_order_acquire);
+    if (v >= 0) {
+        return v != 0;
+    }
+    bool hit = false;
+    char bridge[PROP_VALUE_MAX] = {};
+    if (__system_property_get("ro.dalvik.vm.native.bridge", bridge) > 0
+            && bridge[0] != '\0' && strcmp(bridge, "0") != 0) {
+        hit = true;
+    } else {
+        // Mapped into this process = actively translating (narrower than file exists).
+        FILE* fp = fopen("/proc/self/maps", "r");
+        if (fp != nullptr) {
+            char line[512];
+            int lines = 0;
+            while (fgets(line, sizeof(line), fp) != nullptr) {
+                if (++lines > 4096) break;
+                if (strstr(line, "libhoudini") != nullptr
+                        || strstr(line, "libndk_translation") != nullptr
+                        || strstr(line, "/libnb.so") != nullptr
+                        || strstr(line, "libnb_64.so") != nullptr) {
+                    hit = true;
+                    break;
+                }
+            }
+            fclose(fp);
+        }
+    }
+    cached.store(hit ? 1 : 0, std::memory_order_release);
+    return hit;
+#endif
+}
 
 /** Pre-AOSP16: DefineClass(Thread*, char const*, size_t hash, Handle, DexFile, ClassDef). */
 static void* (*g_origin_define_class_v22)(void*, void*, const char*, size_t, void*, const void*,
@@ -651,6 +696,13 @@ PROTECTOR_ENCRYPT void install_hooks() {
     // AllocObject SIGSEGV right after makeApplication. Prefer no class hook —
     // hollow restore relies on prepatch (API≥25) or stays on stubs / TRUE_VMP.
     bool ok = false;
+    // Arm64 shell under Houdini/NDK translation: skip ART Dobby (host ART is
+    // x86_64). Emulator-only; real devices keep the full hook path below.
+    if (is_native_bridge_runtime()) {
+        PLOGE("sdk=%d native-bridge: skip ART class hooks (Houdini/translation)",
+              runtime_state().sdk_level);
+        ok = true;
+    } else
 #if defined(__x86_64__) || defined(__i386__)
     if (runtime_state().sdk_level <= 24) {
         PLOGE("sdk=%d x86: skip ART class hooks (Dobby unstable)", runtime_state().sdk_level);

@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+## 0.9.0
+
+### Runtime — Java heartbeat freeze false positive
+- Keepalive still flags gaps &gt; **15 s**, but abort only after **5** consecutive
+  overdue checks on the risk thread (~10–25 s of runtime observation).
+- If overdue checks are &gt; **12 s** apart, re-arm (freeze mid-grace), so a
+  second freezer cycle cannot turn a partial grace into an instant abort.
+- Fixes cached-app / OEM process freezer false `java_heartbeat` aborts
+  (`CLOCK_MONOTONIC` advances while all threads are frozen).
+- First-ping **90 s** window unchanged. A real stopped heartbeat still aborts
+  after keepalive + consecutive overdue checks.
+- Desktop / installer / packer jar / native version **0.9.0**.
+
 ## 0.8.9
 
 - **Desktop shared Core:** extract `desktop/Protector.Core` (engine subprocess,
@@ -422,9 +435,10 @@
   `ActivityThread.currentApplication()`.
 - `init_app` arms the window. First legal ping must arrive within **90 s**
   (covers DexMerger / SO decrypt after arm, especially ACF `FileBootstrap`).
-  After that, a gap &gt; **15 s** aborts. Never pinging after init is a timeout,
-  not a skip. Does **not** randomize shell package names or specialize
-  `RegisterNatives`.
+  After that, a gap &gt; **15 s** starts overdue grace; abort only after **5**
+  consecutive risk-thread overdue checks (freeze-safe; re-arm if check gap
+  &gt; 12 s). Never pinging after init is a timeout, not a skip. Does **not**
+  randomize shell package names or specialize `RegisterNatives`.
 - Heartbeat thread starts immediately after `init_app` (Application path) or
   when ACF instantiates `ProxyApplication`, then pings every 5 s.
 

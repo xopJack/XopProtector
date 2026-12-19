@@ -41,6 +41,10 @@ static std::atomic_int g_delayed_crash{0};
 static std::atomic_int g_delayed_integrity_exit{0};
 static std::atomic_int64_t g_last_heartbeat_ms{0};
 static std::atomic_int64_t g_heartbeat_armed_ms{0};
+/** Consecutive overdue observations while the risk thread is running. */
+static std::atomic_int g_hb_overdue_checks{0};
+/** now_ms() of the last overdue observation (0 = none). */
+static std::atomic_int64_t g_hb_last_overdue_check_ms{0};
 // Set immediately before crash_* so logcat shows which detector fired.
 static const char* g_crash_reason = "unknown";
 
@@ -243,6 +247,8 @@ PROTECTOR_ENCRYPT void crash_on_risk() {
 
 void record_java_heartbeat() {
     g_last_heartbeat_ms.store(now_ms(), std::memory_order_release);
+    g_hb_overdue_checks.store(0, std::memory_order_release);
+    g_hb_last_overdue_check_ms.store(0, std::memory_order_release);
 }
 
 void arm_java_heartbeat() {
@@ -254,11 +260,28 @@ void arm_java_heartbeat() {
 /** After the first valid ping, Java must keep pinging. */
 static constexpr int64_t kHeartbeatKeepaliveMs = 15000;
 /**
+ * Consecutive overdue checks (risk loop sleeps 2–5 s) before abort.
+ * ~5 × 2–5 s ≈ 10–25 s of runtime observation after keepalive is exceeded.
+ */
+static constexpr int kHeartbeatOverdueChecks = 5;
+/**
+ * If two overdue checks are farther apart than this, the process was likely
+ * frozen mid-grace (CLOCK_MONOTONIC jumped while the risk thread did not run).
+ * Re-arm the counter so a freeze during grace cannot false-abort.
+ * Must exceed the risk-thread sleep jitter (max 5 s) with OEM slack.
+ */
+static constexpr int64_t kHeartbeatCheckGapReArmMs = 12000;
+/**
  * init_app arms before DexMerger / SO decrypt (ACF FileBootstrap especially).
  * That work can exceed 15 s on a cold protect-so launch; 15 s still applies
- * after the first legal ping.
+ * after the first legal ping (plus overdue-check grace below).
  */
 static constexpr int64_t kHeartbeatFirstPingMs = 90000;
+
+static void clear_heartbeat_overdue() {
+    g_hb_overdue_checks.store(0, std::memory_order_release);
+    g_hb_last_overdue_check_ms.store(0, std::memory_order_release);
+}
 
 /** Check if Java-layer heartbeat is still arriving. */
 static void check_heartbeat() {
@@ -275,10 +298,30 @@ static void check_heartbeat() {
         return;
     }
     int64_t elapsed = now - last;
-    if (elapsed > kHeartbeatKeepaliveMs) {
-        PLOGE("Java heartbeat lost (%lld ms)", (long long)elapsed);
-        handle_risk("java_heartbeat", CrashKind::Abort);
+    if (elapsed <= kHeartbeatKeepaliveMs) {
+        clear_heartbeat_overdue();
+        return;
     }
+    // Overdue: count only while this thread keeps running. A huge monotonic
+    // gap after cached-app / OEM freeze is expected on the first wake; abort
+    // only after several consecutive checks with no new ping.
+    int64_t prev_check = g_hb_last_overdue_check_ms.load(std::memory_order_acquire);
+    g_hb_last_overdue_check_ms.store(now, std::memory_order_release);
+    if (prev_check != 0 && (now - prev_check) > kHeartbeatCheckGapReArmMs) {
+        g_hb_overdue_checks.store(1, std::memory_order_release);
+        PLOGW("Java heartbeat overdue re-arm after check gap (%lld ms), lost=%lld ms",
+              (long long)(now - prev_check), (long long)elapsed);
+        return;
+    }
+    int n = g_hb_overdue_checks.fetch_add(1, std::memory_order_acq_rel) + 1;
+    if (n < kHeartbeatOverdueChecks) {
+        if (n == 1) {
+            PLOGW("Java heartbeat overdue (%lld ms), start grace", (long long)elapsed);
+        }
+        return;
+    }
+    PLOGE("Java heartbeat lost (%lld ms, grace exceeded)", (long long)elapsed);
+    handle_risk("java_heartbeat", CrashKind::Abort);
 }
 
 // ── Enhanced Frida detection ───────────────────────────────────────

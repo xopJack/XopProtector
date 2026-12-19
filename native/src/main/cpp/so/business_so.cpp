@@ -6,6 +6,7 @@
 #include "crypto/aes.h"
 #include "crypto/rc4.h"
 #include "crypto/sha256.h"
+#include "hook/hooks.h"
 
 #include "bytehook.h"
 #include "dobby.h"
@@ -6888,6 +6889,12 @@ void install_business_so_extract_hooks_early() {
     if (!has_sokeys()) {
         return;
     }
+    // Houdini/translation: Dobby on host linker from ARM shell hangs/SIGSEGV.
+    // Cold init already called materialize_decrypted_sos() — rely on so_plain.
+    if (protector::hook::is_native_bridge_runtime()) {
+        PLOGE("business so: native-bridge skip early linker/dlopen hooks");
+        return;
+    }
     // Plain-first: materialize_decrypted_sos already pinned so_plain. Installing
     // linker mmap here still armed in-memory RC4 for any later extract map and
     // SIGBUS'd RenderThread on SPRING2 (p0h) despite prefer_l2e=false skip.
@@ -6915,6 +6922,15 @@ void install_business_so_extract_hooks_early() {
 }
 
 void install_business_so_hooks() {
+    if (protector::hook::is_native_bridge_runtime()) {
+        PLOGE("business so: native-bridge skip deferred dlopen hooks");
+        // Still finish decrypt for already-loaded / pending names without Dobby.
+        if (has_sokeys()) {
+            materialize_all_keyed_sos();
+            decrypt_already_loaded_async();
+        }
+        return;
+    }
     bool expected = false;
     if (!g_hooks_installed.compare_exchange_strong(expected, true)) {
         // Already installed — if keys just arrived, flush pending / loaded.
