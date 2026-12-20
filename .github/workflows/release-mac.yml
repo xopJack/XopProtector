@@ -176,9 +176,10 @@ jobs:
 
       - name: Publish Avalonia + assemble .app + jlink + zip
         run: |
-          chmod +x scripts/release-desktop-mac.sh
+          chmod +x scripts/release-desktop-mac.sh gradlew
           ./scripts/release-desktop-mac.sh \
             --skip-native-shell \
+            --skip-packer \
             --runtime "${{ steps.rid.outputs.runtime }}" \
             --configuration Release
 

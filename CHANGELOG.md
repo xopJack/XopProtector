@@ -3,6 +3,7 @@
 ## Unreleased
 
 - **CI:** macOS desktop packaging now runs on `macos-15`. GitHub retired `macos-14` on 2026-11-02.
+- **CI:** macOS packaging reuses the Ubuntu-built packer jar and shell-files instead of re-running Gradle (`gradlew` is not executable in the git checkout).
 
 ## 0.9.0
 

@@ -318,7 +318,7 @@ Engine resolution order (same as Windows):
 
 ```bash
 ./scripts/release-desktop-mac.sh
-# optional: --skip-native-shell  --skip-jlink  --runtime osx-x64
+# optional: --skip-native-shell  --skip-packer  --skip-jlink  --runtime osx-x64
 ```
 
 **From Windows (cross-publish UI; jlink for macOS is skipped):**

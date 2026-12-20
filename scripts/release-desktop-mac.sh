@@ -9,11 +9,12 @@
 #
 # Usage (from repo root, ideally on macOS for jlink):
 #   ./scripts/release-desktop-mac.sh
-#   ./scripts/release-desktop-mac.sh --skip-native-shell --skip-jlink
+#   ./scripts/release-desktop-mac.sh --skip-native-shell --skip-packer --skip-jlink
 #   ./scripts/release-desktop-mac.sh --runtime osx-x64
 #
 # Flags:
 #   --skip-native-shell   reuse executable/shell-files
+#   --skip-packer         reuse packer/build/libs/protector-packer-*.jar
 #   --skip-jlink          do not bundle JRE (machine needs java at runtime)
 #   --runtime <rid>       osx-arm64 (default) | osx-x64
 #   --configuration <c>   Release (default) | Debug
@@ -24,6 +25,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 SKIP_NATIVE=0
+SKIP_PACKER=0
 SKIP_JLINK=0
 CONFIGURATION="Release"
 RUNTIME="osx-arm64"
@@ -31,6 +33,7 @@ RUNTIME="osx-arm64"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --skip-native-shell) SKIP_NATIVE=1; shift ;;
+    --skip-packer) SKIP_PACKER=1; shift ;;
     --skip-jlink) SKIP_JLINK=1; shift ;;
     --runtime) RUNTIME="${2:?}"; shift 2 ;;
     --configuration) CONFIGURATION="${2:?}"; shift 2 ;;
@@ -67,20 +70,27 @@ ZIP_OUT="$ROOT/dist/XopProtector-${VERSION}-${RUNTIME}.zip"
 PUBLISH_OUT="$ROOT/desktop/Protector.Mac/bin/publish/${RUNTIME}"
 PLIST_SRC="$ROOT/desktop/Protector.Mac/Packaging/Info.plist"
 
-if [[ -x "$ROOT/gradlew" ]]; then
-  GRADLE=(./gradlew)
+# Invoke via bash so a checkout without the Unix +x bit still works
+# (Windows clones often store gradlew as 100644).
+if [[ -f "$ROOT/gradlew" ]]; then
+  GRADLE=(bash "$ROOT/gradlew")
 elif [[ -f "$ROOT/gradlew.bat" ]] && command -v cmd.exe >/dev/null 2>&1; then
   GRADLE=(cmd.exe /c gradlew.bat)
 else
-  GRADLE=(./gradlew)
+  echo "gradlew not found at $ROOT/gradlew" >&2
+  exit 1
 fi
 
-echo "==> :packer:jar"
-"${GRADLE[@]}" :packer:jar
+if [[ "$SKIP_PACKER" -eq 0 ]]; then
+  echo "==> :packer:jar"
+  "${GRADLE[@]}" :packer:jar
+else
+  echo "==> Skip packer jar: reuse packer/build/libs"
+fi
 
 JAR="$(ls -t packer/build/libs/protector-packer-*.jar 2>/dev/null | head -1 || true)"
 if [[ -z "$JAR" || ! -f "$JAR" ]]; then
-  echo "protector-packer-*.jar not found" >&2
+  echo "protector-packer-*.jar not found (run :packer:jar or pass --skip-packer after staging the jar)" >&2
   exit 1
 fi
 echo "    $JAR"
