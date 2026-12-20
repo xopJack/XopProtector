@@ -5,21 +5,15 @@ plugins {
 
 /**
  * UniMP Android SDK 5.14 libs directory.
- * Override in gradle.properties: unimp.sdk.libs=E\:\\Android\\SDK-Android@5.14-20260706\\SDK\\libs
+ * Override in local.properties: unimp.sdk.libs=E:/Android/SDK-Android@5.14-20260706/SDK/libs
  */
-val unimpSdkLibs: File = run {
-    val fromProp = (project.findProperty("unimp.sdk.libs") as String?)?.trim().orEmpty()
-    val candidates = listOfNotNull(
-        fromProp.takeIf { it.isNotEmpty() }?.let { file(it) },
-        file("E:/Android/SDK-Android@5.14-20260706/SDK/libs"),
-        rootProject.file("../SDK-Android@5.14-20260706/SDK/libs"),
+apply(from = rootProject.file("gradle/unimp-sdk-libs.gradle"))
+
+val unimpSdkLibs: File = (extra["unimpSdkLibsDir"] as java.io.File?)
+    ?: error(
+        "UniMP SDK libs not found. Set unimp.sdk.libs in local.properties " +
+            "to .../SDK-Android@5.14-20260706/SDK/libs"
     )
-    candidates.firstOrNull { it.isDirectory }
-        ?: error(
-            "UniMP SDK libs not found. Set unimp.sdk.libs in gradle.properties " +
-                "to .../SDK-Android@5.14-20260706/SDK/libs"
-        )
-}
 
 fun sdkAar(name: String): File {
     val f = File(unimpSdkLibs, name)

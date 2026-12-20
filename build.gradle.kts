@@ -7,6 +7,9 @@ plugins {
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
+apply(from = "gradle/unimp-sdk-libs.gradle")
+val unimpSdkLibsDir = extra["unimpSdkLibsDir"] as java.io.File?
+
 tasks.register("exportShellFiles") {
     group = "protector"
     description = "Export shell classes.dex and .so into executable/shell-files"
@@ -355,11 +358,11 @@ tasks.register("syncUnimpSampleAssets") {
     group = "protector"
     description = "Copy DCloud SDK DEMO sample app (__UNI__F743940) into unimp-host assets"
     doLast {
-        val sdkRootProp = (project.findProperty("unimp.sdk.libs") as String?)?.trim().orEmpty()
-        val libsDir = when {
-            sdkRootProp.isNotEmpty() -> file(sdkRootProp)
-            else -> file("E:/Android/SDK-Android@5.14-20260706/SDK/libs")
-        }
+        val libsDir = unimpSdkLibsDir
+            ?: throw GradleException(
+                "UniMP SDK libs not found. Set unimp.sdk.libs in local.properties " +
+                    "to .../SDK-Android@5.14-20260706/SDK/libs"
+            )
         val demoApps = libsDir.parentFile?.parentFile
             ?.resolve("DEMO/UniMPDemo/app/src/main/assets/apps/__UNI__F743940")
             ?: throw GradleException("Cannot resolve SDK DEMO apps from ${libsDir.absolutePath}")

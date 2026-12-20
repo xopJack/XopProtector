@@ -11,7 +11,7 @@ Thanks for contributing to Protector. Please read this before opening a PR.
 | .NET SDK 7+ | Desktop UI (`Protector.Desktop` WPF, `Protector.Mac` Avalonia) |
 | Inno Setup 6 (optional) | Windows installer |
 
-Edit root `local.properties` (`sdk.dir`) for your machine, or export `ANDROID_HOME` / `ANDROID_SDK_ROOT`.
+Edit root `local.properties` (`sdk.dir`) for your machine, or export `ANDROID_HOME` / `ANDROID_SDK_ROOT`. Optional UniMP host builds also need `unimp.sdk.libs` in `local.properties`.
 
 Native shell depends on vendored `native/src/main/cpp/external/bhook` (bytehook). Keep that tree in the repo when cloning/pushing.
 

@@ -18,18 +18,15 @@ include(":native")
 include(":demo")
 include(":packer")
 
+apply(from = "gradle/unimp-sdk-libs.gradle")
+
 // UniMP host needs local SDK AARs; skip when missing so packer/native/desktop still build.
-val unimpLibsProp = providers.gradleProperty("unimp.sdk.libs").orNull?.trim().orEmpty()
-val unimpLibsCandidates = listOfNotNull(
-    unimpLibsProp.takeIf { it.isNotEmpty() }?.let { file(it) },
-    file("E:/Android/SDK-Android@5.14-20260706/SDK/libs"),
-    file("../SDK-Android@5.14-20260706/SDK/libs"),
-)
-if (unimpLibsCandidates.any { it.isDirectory }) {
+val unimpLibsDir = extra["unimpSdkLibsDir"] as java.io.File?
+if (unimpLibsDir != null && unimpLibsDir.isDirectory) {
     include(":unimp-host")
 } else {
     logger.warn(
         "Skipping :unimp-host — UniMP SDK libs not found. " +
-            "Set unimp.sdk.libs in gradle.properties to enable it."
+            "Set unimp.sdk.libs in local.properties to enable it."
     )
 }

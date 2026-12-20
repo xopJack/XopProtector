@@ -1,0 +1,63 @@
+// Resolve optional UniMP SDK libs directory.
+// Used from settings.gradle.kts and project build scripts.
+// Machine-local path belongs in gitignored local.properties:
+//   unimp.sdk.libs=E:/Android/SDK-Android@5.14-20260706/SDK/libs
+
+import java.util.Properties
+
+// settings and project applied scripts both expose rootDir
+def repoRoot = rootDir
+
+def isWindows = System.getProperty("os.name", "").toLowerCase(Locale.US).contains("windows")
+
+def looksLikeWindowsAbsolute = { String path ->
+    if (path == null) return false
+    def p = path.trim()
+    if (p.length() >= 2 && Character.isLetter(p.charAt(0) as char) && p.charAt(1) == (':' as char)) {
+        return true
+    }
+    return p.startsWith("\\\\")
+}
+
+def resolveExistingDir = { String raw ->
+    if (raw == null) return null
+    def path = raw.trim()
+    if (path.isEmpty()) return null
+    if (path.startsWith("\"") && path.endsWith("\"") && path.length() >= 2) {
+        path = path.substring(1, path.length() - 1).trim()
+    }
+    // Windows drive / UNC paths are not valid on Linux/macOS CI and can crash Gradle file() URI parsing.
+    if (!isWindows && looksLikeWindowsAbsolute(path)) return null
+    try {
+        def candidate = new File(path)
+        if (!candidate.isAbsolute()) {
+            candidate = new File(repoRoot, path)
+        }
+        return candidate.isDirectory() ? candidate : null
+    } catch (Throwable ignored) {
+        return null
+    }
+}
+
+def fromGradle = ""
+try {
+    fromGradle = providers.gradleProperty("unimp.sdk.libs").orNull?.trim() ?: ""
+} catch (Throwable ignored) {
+    fromGradle = ""
+}
+
+def fromLocal = ""
+def localPropsFile = new File(repoRoot, "local.properties")
+if (localPropsFile.isFile()) {
+    def props = new Properties()
+    localPropsFile.withInputStream { props.load(it) }
+    fromLocal = props.getProperty("unimp.sdk.libs", "")?.trim() ?: ""
+}
+
+def found = null
+for (raw in [fromGradle, fromLocal, "../SDK-Android@5.14-20260706/SDK/libs"]) {
+    found = resolveExistingDir(raw)
+    if (found != null) break
+}
+
+ext.unimpSdkLibsDir = found

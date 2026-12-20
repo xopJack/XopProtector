@@ -19,7 +19,7 @@ XopProtector against **DCloud UniMP SDK 5.14**.
 
 ## Prerequisites
 
-1. UniMP Android SDK 5.14 — set `unimp.sdk.libs` in `gradle.properties`
+1. UniMP Android SDK 5.14 — set `unimp.sdk.libs` in `local.properties`
 2. **Node.js 18+** (for exporting `__UNI__XOPDEMO`)
 3. Once:
 
