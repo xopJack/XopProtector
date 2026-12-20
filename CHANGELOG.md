@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- **CI:** macOS desktop packaging now runs on `macos-15`. GitHub retired `macos-14` on 2026-11-02.
+
 ## 0.9.0
 
 ### Runtime — Java heartbeat freeze false positive

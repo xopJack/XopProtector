@@ -349,7 +349,7 @@ Workflow: [`.github/workflows/release-mac.yml`](.github/workflows/release-mac.ym
 | Actions → **Release macOS desktop** → Run workflow | Artifacts: `XopProtector-mac-osx-arm64` (+ checksums) |
 | Push tag `v*` or `mac-v*` | Same zip attached to the GitHub Release |
 
-Jobs: Ubuntu builds packer + `exportShellFiles`; `macos-14` publishes Avalonia, runs jlink, zips.
+Jobs: Ubuntu builds packer + `exportShellFiles`; `macos-15` publishes Avalonia, runs jlink, zips.
 Windows desktop packaging remains `scripts/release-desktop.ps1` (not this workflow).
 
 ## `--true-vmp-prefix` (Phase 4)
